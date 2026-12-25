@@ -14,7 +14,7 @@ whole vault into the context.
 |---|---|
 | [Install on Windows (start here)](installation-windows.md) | The `Datacron-Setup.exe` installer: double-click, no Python, automatic client registration, `Datacron Companion` shortcut, reinstall, silent mode, uninstall. |
 | [User guide](user-guide.md) | Day-to-day use from your assistant: search, read, write, supervise, provenance metadata (`source_vault`, `writable`), and example requests. |
-| [Backup, export and import](backup-and-transfer.md) | `datacron export`, `import` and `backup`: archive content, destinations, schedule, retention and restore. |
+| [Backup, export and import](backup-and-transfer.md) | In the panel (**Datacron Companion**): the emergency copy to a USB stick, getting your notes back, choosing where the backups go. On the command line: `datacron export`, `import` and `backup`. Also archive content, destinations, schedule, retention and restore. |
 | [Frequently asked questions](faq.md) | Symptom-first fixes for vault selection, write access, clients, index freshness, reset, uninstall, and logs. |
 | [README](../../README.md) | Overview, capabilities, current measurements. |
 | [Installation and configuration guide](setup.md) | Install, initialize a vault (Single-Vault, Dual-Vault, or Multi-Vault), wire up MCP clients, launch `datacron companion`, run `migrate-memory`, `graph-health`, `compact-memory`, and `config get/set`. |

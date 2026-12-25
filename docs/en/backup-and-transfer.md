@@ -45,8 +45,81 @@ the system says nothing, a disk mounted under `/media` or `/run/media` counts to
 that they are perhaps inside this computer. The copy is read again after it is written, but not
 from the disk itself.
 
-**To get the notes back in Datacron**, the panel has no button yet: use the `datacron import`
-command written in the text on the disk, or follow [Move to another computer](#move-to-another-computer).
+To get the notes back in Datacron, follow the next section.
+
+## Get your notes back from a copy
+
+For a new computer, a lost notes folder, or notes that someone hands to you. It needs the stick or
+disk that holds the copy, and the control panel (**Datacron Companion**). No command is typed.
+
+1. Plug in the stick or disk. If Windows shows it with a padlock, open it first in File Explorer.
+2. Open **Datacron Companion** from the Start menu. If Datacron is not on the computer, run
+   `Datacron-Setup.exe` from the folder of the copy (or download it from the
+   [latest release](https://github.com/VBlackJack/datacron/releases/latest)), keep what is
+   proposed, and tick **Open Datacron Companion** on the last page.
+3. On the **Home** page, press **Get my notes back from a copy**. If the page is in French, first
+   choose **English** in the list **Langue**, at the foot of the menu.
+4. A copy is already chosen: the newest one that holds your own notes, complete or not. Check it in
+   the list. The new folder is already filled in.
+5. Press **Put my notes back**. Leave the disk plugged in and Datacron open while it runs. You can
+   cancel.
+6. When the page says that your notes are back, press **Use these notes**.
+
+**Nothing in use changes before Use these notes.** The files go to a new folder; the copy is only
+read. Keep the copy until you have seen your notes.
+
+**Where copies are looked for:** in the folders named `Datacron ...` at the top of the disks
+(emergency copies, and backups kept in `Datacron Backups`), and in the backup folders this computer
+already knows. On Windows, the disk of Windows is not searched; on macOS and Linux, the disks
+mounted under `/Volumes`, `/media`, `/run/media` and `/mnt` are.
+
+**A copy that is somewhere else:** in the field **Or the full path of another copy (.zip), or of its
+folder**, type or paste its path, or the path of its folder, then press **Enter** (in File Explorer,
+right-click it and choose **Copy as path**). The panel looks there and checks in the list the copy
+you named or, for a folder, its newest usable copy, one with your own notes when there is one. Then
+press **Put my notes back**. If you press that button without pressing Enter first, the first press
+only looks, and the next one starts. When the path gives no copy that can be used, none is checked
+and the page says why; empty the field and press **Enter** to use the list again.
+
+**The new folder** is `Datacron` in your home folder, or `Datacron 2` and so on when that name is
+taken. The notes are in `notes` and, for a copy that has a separate memory, what the assistants
+remember is in `memory`. The panel refuses a folder that is not new or empty, that is inside a
+folder in use, on a network share (Windows), on the removable disk of the copy, or sent to the internet by a
+sync program.
+
+**After Use these notes**, the panel uses these folders and updates its search index. Connect your
+AI assistants on the **MCP Clients** page, including those that were already connected to another
+folder. Configure the regular backups again: their settings do not travel. If your assistants also
+wrote in other folders, add those folders to `DATACRON_WRITE_PATHS` in the Datacron entry of each
+assistant; the entry on the first computer holds the list.
+**Open the git repositories of the notes only if you trust whoever made the copy**: a git
+configuration or a hook can start a program.
+
+**Files that are not put back:** those of `Datacron-files.zip`, when it is beside the copy. Open
+that ZIP and copy them yourself.
+
+**If something goes wrong**, the page says what to do:
+
+- the copy was made by a newer Datacron: it is good. Run the `Datacron-Setup.exe` beside it, or
+  install the latest version. Do not tick **Open Datacron Companion** on its last page: open the
+  panel from the Start menu, so that it keeps the folders it uses today;
+- the copy is damaged: choose another one;
+- the folder holds only a plain `Datacron-files.zip`: Datacron does not put it back. Extract it
+  with File Explorer into the new folder that its line names, then type the folders that the line
+  gives on the **Vaults & Index** page;
+- files are in place but their paths are too long for this Windows: before you press
+  **Use these notes**, either allow [long paths](#long-paths-on-windows) and restart, or put the
+  notes into a shorter folder. For that, press **Close**, then **Get my notes back from a copy**,
+  then **Choose another copy**, type a short new folder such as `C:\Vault`, and press
+  **Put my notes back**.
+
+**Closing the panel's browser window does not stop a restore.** Closing Datacron itself does.
+
+**If the computer stopped during a restore:** open Datacron again and press **Get my notes back from
+a copy**. When the restore had finished, the page offers **Use these notes**. Otherwise press
+**Put my notes back** again: the copy is intact, and the new folder is then `Datacron 2`. The
+unfinished folder `Datacron` holds a folder whose name starts with `.dc-import-` (hidden on macOS
+and Linux): you can delete that unfinished `Datacron` folder once your notes are back.
 
 ## What an archive holds
 
@@ -154,7 +227,9 @@ allowed. With long paths off:
 `import --dry-run` how many would be.
 
 To avoid it, restore into a short folder such as `C:\Vault`. Otherwise allow long paths, restart, and
-run `datacron reindex`.
+run `datacron reindex`, or, in the panel, press **Update the index** on the **Vaults & Index** page. To
+put notes back from the panel into a shorter folder, see
+[Get your notes back from a copy](#get-your-notes-back-from-a-copy).
 
 The destination of a backup and of an `export` must be short too: an archive is first written under
 a temporary name, 42 characters longer than its own. With long paths off, keep the folder of a
@@ -240,7 +315,8 @@ Leave `--memory-vault` out if you have a single vault. `--no-history` leaves out
 versions: reverting to one of them after the import then reports that the history is missing. Git
 repositories keep their history all the same.
 
-On the new computer:
+On the new computer, the panel does it without a command: see
+[Get your notes back from a copy](#get-your-notes-back-from-a-copy). With the command line:
 
 3. Install Datacron. In the Windows installer, give it a temporary empty folder on the first page
    and leave **Let my AI assistants write notes (in 3 dedicated subfolders only)** unticked.
@@ -474,9 +550,10 @@ For each copy, the list gives its date, size and folder, then:
 The backup card always says where the backups go.
 
 1. Click **Choose where to save** (or **Change the folder** when a backup is already set up).
-2. Click a proposal, or type the full path of a folder and click **Check this folder**. The
-   proposals are your OneDrive accounts and, on Windows, your other disks and removable disks. A
-   drive letter that is not a disk (a cloud client's drive, for example) is not proposed.
+2. Click a proposal, or type the full path of a folder and click **Check this folder**. On
+   Windows, the proposals are your OneDrive accounts, your other disks and removable disks;
+   elsewhere, type the path. A drive letter that is not a disk (a cloud client's drive, for
+   example) is not proposed.
 3. Read what would be saved.
 4. For a folder that is not recognised as synced, answer whether a program sends it to the
    internet. **Yes** treats it as a synced folder.
@@ -511,7 +588,7 @@ receives nothing from **Back up now** until you accept it on the card.
 
 #### Which copy to restore
 
-The panel offers one copy, marked **offered for a restore**: it is complete, its file is found, and
+For the command line, the list marks one copy **offered for a restore**: it is complete, its file is found, and
 its last check did not fail. When it is not the newest backup, the panel gives the date of the
 newest one and why it is not offered. Offered does not mean checked: check it before you rely on it.
 
@@ -549,19 +626,23 @@ The panel says so, gives the reason, and shows no command.
 - Not in this folder: it was written on another disk under the same path, or before the folder was
   emptied. Plug in the disk that holds the copy, if there is one.
 - Failed check: do not restore that copy. You can check it again from its row.
-- Incomplete: see [When an archive is incomplete](#when-an-archive-is-incomplete).
+- Incomplete: **Get my notes back from a copy** can still put back what it holds. See also
+  [When an archive is incomplete](#when-an-archive-is-incomplete).
 
 **Back up now** saves what the vault holds today. It does not bring back what the vault has lost.
 
 #### Prepare a restore
 
-1. Click **Copy** under the restore command.
+To get your notes back, use the panel: see
+[Get your notes back from a copy](#get-your-notes-back-from-a-copy). The command under the list is
+for those who want to check a backup from the command line:
+
+1. Open **On the command line** under the list, then click **Copy** under the restore command.
 2. Paste the line in a terminal (on Windows: PowerShell, from the Start menu).
 3. Replace each folder name in capitals with an empty folder.
 4. Press Enter.
 
-The command ends with `--dry-run`: nothing is written while it does. Restoring stays on the
-command line.
+The command ends with `--dry-run`: nothing is written while it does.
 
 ## How many are kept
 
@@ -626,6 +707,11 @@ synced folder writes. To go back to that version:
 The old version does not know the archives written before: it never rotates or lists them.
 
 ## Restoring after a loss
+
+In the panel: stop your AI clients, then follow
+[Get your notes back from a copy](#get-your-notes-back-from-a-copy).
+
+With the command line:
 
 1. Stop your AI clients.
 2. Import the newest complete archive into new empty folders.

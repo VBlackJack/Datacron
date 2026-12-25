@@ -65,6 +65,7 @@ from datacron.core.vault_writer import VaultLockBusyError
 __all__ = [
     "RunOutcome",
     "export_archive",
+    "is_backup_name",
     "is_due",
     "record_failure",
     "run_backup",
@@ -89,6 +90,11 @@ _ANY_ARCHIVE: Final[str] = r"datacron-[0-9a-f]{8}-\d{8}T\d{6}Z-[0-9a-f]{8}-(?:fu
 _ARCHIVE_NAME: Final[re.Pattern[str]] = re.compile(
     r"^datacron-[0-9a-f]{8}-\d{8}T\d{6}Z-[0-9a-f]{8}-(full|light)\.zip$"
 )
+
+
+def is_backup_name(name: str) -> bool:
+    """Return whether ``name`` is one this program gives to a regular backup."""
+    return _ARCHIVE_NAME.match(name) is not None
 
 
 @dataclass(slots=True)

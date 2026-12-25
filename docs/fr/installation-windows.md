@@ -134,12 +134,16 @@ L'installeur n'est pas signé. Tu peux vérifier que ta copie est bien celle qui
 ### Dernière page, "Fin de l'installation de Datacron"
 
 1. Lis le message. **Datacron est prêt** signifie que la configuration a réussi. Il peut aussi
-   dire qu'aucun assistant IA n'a été trouvé sur cet ordinateur (installes-en un, puis relance
-   l'installeur), que la configuration n'est pas allée au bout, ou que les instructions mémoire
+   dire qu'aucun assistant IA n'a été trouvé sur cet ordinateur (installes-en un, puis relie-le dans
+   Datacron Companion, sur la page **Clients MCP**), que la configuration n'est pas allée au bout, ou que les instructions mémoire
    n'ont pas pu être écrites.
 2. **Ouvrir Datacron Companion** est décochée : coche-la pour ouvrir le panneau de contrôle
    maintenant.
 3. Clique sur **Terminer**.
+
+Pour retrouver des notes depuis une copie sur un nouvel ordinateur, coche cette case, puis appuie
+sur **Retrouver mes notes depuis une copie** dans le panneau : voir
+[Retrouver tes notes depuis une copie](backup-and-transfer.md#retrouver-tes-notes-depuis-une-copie).
 
 ### Après l'installation
 
@@ -260,7 +264,7 @@ nomme, puis relance l'installeur.
 
 ## 4. Raccourcis du menu Démarrer
 
-- **Datacron Companion** : ouvre le panneau de contrôle graphique local (`127.0.0.1`) dans ton navigateur, pour gérer la topologie des vaults, la recherche, la santé du graphe, l'archivage des anciennes notes de journal, les clients MCP, l'historique d'audit et les réglages. Sa page d'accueil dit si Datacron est prêt, donne l'étape suivante, montre l'état de la sauvegarde et permet de choisir où elle va. À sa première ouverture, le panneau prend la langue de l'installeur. Une langue déjà présente dans le profil est conservée (une version antérieure enregistrait le français à sa première ouverture). Pour la changer, utilise la liste **Langue** dans un panneau en français, **Language** dans un panneau en anglais. Le raccourci ne remplit le profil Companion avec le vault de l'installeur que si le profil n'en désigne encore aucun : les vaults choisis dans le panneau sont donc conservés ; pour faire passer le panneau sur un autre vault après une réinstallation, change-le dans **Vaults & Index**. Un raccourci laissé par une version antérieure est réécrit quand tu relances l'installeur. La dernière page de l'installeur propose aussi d'ouvrir le Companion (case décochée). Cette case fait passer le Companion sur le vault que tu viens de choisir quand son profil en désigne un autre ; un profil déjà sur ce vault n'est pas modifié.
+- **Datacron Companion** : ouvre le panneau de contrôle graphique local (`127.0.0.1`) dans ton navigateur, pour gérer la topologie des vaults, la recherche, la santé du graphe, l'archivage des anciennes notes de journal, les clients MCP, l'historique d'audit et les réglages. Sa page d'accueil dit si Datacron est prêt, donne l'étape suivante, montre l'état de la sauvegarde et permet de choisir où elle va. À sa première ouverture, le panneau prend la langue de l'installeur. Une langue déjà présente dans le profil est conservée (une version antérieure enregistrait le français à sa première ouverture). Pour la changer, utilise la liste **Langue** dans un panneau en français, **Language** dans un panneau en anglais. Le raccourci ne remplit le profil Companion avec le vault de l'installeur que si le profil n'en désigne encore aucun : les vaults choisis dans le panneau sont donc conservés ; pour faire passer le panneau sur un autre vault après une réinstallation, change-le dans **Vaults & Index**. Un raccourci laissé par une version antérieure est réécrit quand tu relances l'installeur. La dernière page de l'installeur propose aussi d'ouvrir le Companion (case décochée). Cette case fait passer le Companion sur le vault que tu viens de choisir quand son profil en désigne un autre ; un profil déjà sur ce vault n'est pas modifié, ni un profil dont le dossier contient des notes alors que celui choisi n'en contient aucune.
 - **Datacron Status** : ouvre une console sur l'état du vault, de l'index et de la santé.
 - **Datacron Setup** : relance la configuration pour tous les assistants IA détectés, pour ton
   compte utilisateur, avec les instructions mémoire (par exemple après avoir installé un nouvel

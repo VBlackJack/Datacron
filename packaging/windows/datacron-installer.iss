@@ -182,7 +182,7 @@ english.ProgressConnect=Connecting your AI assistants.
 english.ProgressInstructions=Writing the memory instructions for your AI assistants.
 english.MemoryHidden=Your AI assistants do not see some memory notes written earlier: those notes are not in the memory folder they use. Nothing was deleted. The installer log names the folders: %1
 english.FinishedFailed=Datacron is installed, but its setup did not finish. Close your AI assistants completely, then run this installer again.
-english.FinishedNoAssistant=Datacron is installed, but no AI assistant was found on this computer. Install one (Claude Desktop, for example), then run this installer again.
+english.FinishedNoAssistant=Datacron is installed, but no AI assistant was found on this computer. Install one, then connect it in Datacron Companion, on the MCP Clients page.
 english.FinishedNoInstructions=Close your AI assistant completely, then open it again.%n%nThe memory instructions could not be written for every assistant. To add them, run "datacron protocol install --client all".
 english.CloseBeforeRemoval=Datacron is still running. Close your AI assistants and the Datacron control panel, then click OK. If they stay open, some files may stay on this computer.
 

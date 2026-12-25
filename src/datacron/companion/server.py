@@ -80,6 +80,13 @@ from datacron.companion.inbox import (
     revert_companion_inbox,
     review_companion_inbox,
 )
+from datacron.companion.restore import (
+    cancel_restore,
+    close_restore,
+    get_restore_progress,
+    look_for_copies,
+    start_restore,
+)
 from datacron.companion.ui import render_companion_html
 from datacron.config_contract import (
     ConfigCasConflictError,
@@ -171,6 +178,11 @@ _POST_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/emergency/start": start_emergency_copy,
     "/api/emergency/cancel": cancel_emergency_copy,
     "/api/emergency/close": close_emergency_copy,
+    # Neither is the restore, which shares the one job slot of the copy.
+    "/api/restore/look": look_for_copies,
+    "/api/restore/start": start_restore,
+    "/api/restore/cancel": cancel_restore,
+    "/api/restore/close": close_restore,
     "/api/migrate": run_companion_migration,
     "/api/notes": list_companion_notes,
     "/api/search": run_companion_search,
@@ -191,6 +203,7 @@ _GET_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/emergency/progress": get_emergency_progress,
     "/api/inbox": list_companion_inbox,
     "/api/inbox/diff": get_companion_inbox_diff,
+    "/api/restore/progress": get_restore_progress,
     "/api/state": _state_route,
     "/api/stats": get_companion_stats,
 }

@@ -128,10 +128,15 @@ order.
 ### Last page, "Completing the Datacron Setup Wizard"
 
 1. Read the message. **Datacron is ready** means that setup succeeded. It can also say that no AI
-   assistant was found on this computer (install one, then run the installer again), that the
+   assistant was found on this computer (install one, then connect it in Datacron Companion, on the
+   **MCP Clients** page), that the
    setup did not finish, or that the memory instructions could not be written.
 2. **Open Datacron Companion** is unticked: tick it to open the control panel now.
 3. Click **Finish**.
+
+To get notes back from a copy on a new computer, tick that box, then press **Get my notes back from
+a copy** in the panel: see
+[Get your notes back from a copy](backup-and-transfer.md#get-your-notes-back-from-a-copy).
 
 ### After the installation
 
@@ -245,7 +250,7 @@ again.
 
 ## 4. Start menu shortcuts
 
-- **Datacron Companion**: opens the local graphical control panel (`127.0.0.1`) in your browser, to manage vault topology, search, graph health, archiving of old journal notes, MCP clients, audit history, and settings. Its Home page says whether Datacron is ready, gives the next step, shows the state of the backup and lets you choose where it goes. The first time the panel opens, it uses the language of the installer. A language already in the profile is kept (an earlier version stored French at its first opening). To change it, use the list **Langue** in a French panel, **Language** in an English one. The shortcut fills the Companion profile with the installer's vault only when the profile names none yet, so the vaults you choose in the panel are kept; to move the panel to another vault after a reinstall, change it in **Vaults & Index**. A shortcut left by an earlier version is rewritten when you run the installer again. The last page of the installer also offers to open the Companion (unchecked). That entry switches the Companion to the vault you just chose when its profile names another one; a profile already on that vault is left as it is.
+- **Datacron Companion**: opens the local graphical control panel (`127.0.0.1`) in your browser, to manage vault topology, search, graph health, archiving of old journal notes, MCP clients, audit history, and settings. Its Home page says whether Datacron is ready, gives the next step, shows the state of the backup and lets you choose where it goes. The first time the panel opens, it uses the language of the installer. A language already in the profile is kept (an earlier version stored French at its first opening). To change it, use the list **Langue** in a French panel, **Language** in an English one. The shortcut fills the Companion profile with the installer's vault only when the profile names none yet, so the vaults you choose in the panel are kept; to move the panel to another vault after a reinstall, change it in **Vaults & Index**. A shortcut left by an earlier version is rewritten when you run the installer again. The last page of the installer also offers to open the Companion (unchecked). That entry switches the Companion to the vault you just chose when its profile names another one; a profile already on that vault is left as it is, and so is one whose folder holds notes while the chosen folder holds none.
 - **Datacron Status**: opens a console showing vault, index, and health state.
 - **Datacron Setup**: runs setup again for every detected AI assistant, for your user account, with
   the memory instructions (for example after installing a new assistant).

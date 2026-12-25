@@ -19,12 +19,13 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ from datacron.backup import emergency as copying
 from datacron.backup.archive import SHORTENED_LIST_NAME
 from datacron.cli import app
 from datacron.companion import emergency as panel_emergency
+from datacron.companion.api import companion_i18n_bundle
 from datacron.companion.folders import CompanionRefusalError
 from datacron.core.durability import VaultLockBusyError
 from datacron.core.paths import extended_length_path
@@ -105,15 +107,11 @@ def _text(folder: Path) -> str:
 
 
 def _restore(folder: Path, target: Path) -> None:
-    """Run the command the text on the disk gives, with folders of this test."""
+    """Run the command the text on the disk gives for macOS and Linux, in folders of this test."""
     (line,) = {line.strip() for line in _text(folder).split("\r\n") if "datacron import" in line}
     words = [word.strip("'") for word in shlex.split(line, posix=False)][1:]
     words[1] = str(folder / copying.ARCHIVE_NAME)
-    # Built with the separator of this system: elsewhere a backslash is part of a name.
-    words = [
-        str(target / word.rpartition("\\")[2]) if word.startswith("C:\\Datacron") else word
-        for word in words
-    ]
+    words = [word.replace("~/Datacron", str(target)) for word in words]
     result = CliRunner().invoke(app, words)
     assert result.exit_code == 0, f"{result.output}\n{result.exception!r}"
 
@@ -848,9 +846,9 @@ def test_the_text_leads_to_the_notes_with_the_words_of_the_installer(
     for prefix, lines in (("english.", iss), ("", french)):
         (line,) = [item for item in lines if item.startswith(f"{prefix}OpenCompanion=")]
         assert f'"{line.split("=", 1)[1].strip()}"' in text
-    assert "then click Finish." in text
-    assert "puis cliquez sur Terminer." in text
-    assert "C:\\Datacron\\memory" in text
+    assert 'then click "Finish".' in text
+    assert 'puis cliquez sur "Terminer".' in text
+    assert "~/Datacron/memory" in text
     assert "update Datacron" in text
     assert "mettre Datacron à jour" in text
 
@@ -951,22 +949,10 @@ class _IdleServer:
         return None
 
 
-@pytest.mark.parametrize("language", ["en", "fr"])
-def test_the_last_step_of_the_text_shows_the_notes_where_another_folder_was_stored(
-    panel: Path, stick: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
-) -> None:
-    copy_to(panel, stick)
-    (step,) = [
-        line
-        for line in _text(only_folder(stick)).split("\r\n")
-        if line.startswith("5. ") and ("The notes" in line) is (language == "en")
-    ]
-    # A Start menu shortcut never replaces a folder already stored: it is not the way.
-    assert "Start menu" not in step
-    assert "menu D" not in step
-    checkbox = "Open Datacron Companion" if language == "en" else "Ouvrir Datacron Companion"
-    assert f'"{checkbox}"' in step
-
+def _launcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path, Callable[..., str]]:
+    """Return a stored folder, the installer's folder, and what each launch leaves stored."""
     old, notes = tmp_path / "old-notes", tmp_path / "new-notes"
     for folder in (old, notes):
         folder.mkdir()
@@ -985,8 +971,55 @@ def test_the_last_step_of_the_text_shows_the_notes_where_another_folder_was_stor
         assert result.exit_code == 0, result.output
         return str(json.loads(laptop.read_text("utf-8"))["vault_path"])
 
-    assert launch() == str(old)  # the Start menu shortcut
+    return old, notes, launch
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_the_text_opens_a_newly_installed_datacron_from_the_last_page(
+    panel: Path, stick: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    copy_to(panel, stick)
+    # The step of the installer: its last page is the one that may open the panel.
+    (step,) = [
+        block
+        for block in re.findall(r"(?ms)^3\. .*?(?=^4\. )", _text(only_folder(stick)))
+        if ("The installer" in block) is (language == "en")
+    ]
+    # A Start menu shortcut never replaces a folder already stored: it is not the way.
+    assert "Start menu" not in step
+    assert "menu D" not in step
+    checkbox = "Open Datacron Companion" if language == "en" else "Ouvrir Datacron Companion"
+    assert f'"{checkbox}"' in step
+
+    _old, notes, launch = _launcher(tmp_path, monkeypatch)
     assert launch("--switch-to-preset") == str(notes.resolve())  # the last page
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_the_text_sends_a_computer_that_has_datacron_to_the_start_menu(
+    panel: Path, stick: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    copy_to(panel, stick)
+    first = "If you do not see" if language == "en" else "Si vous ne voyez pas"
+    (older,) = re.findall(rf"(?m)^{first}.*$", _text(only_folder(stick)))
+    if language == "en":
+        assert 'do not tick "Open Datacron Companion"' in older
+        assert "Start menu" in older
+    else:
+        assert 'ne cochez pas "Ouvrir Datacron Companion"' in older
+        assert "menu D\u00e9marrer" in older
+
+    old, _notes, launch = _launcher(tmp_path, monkeypatch)
+    assert launch() == str(old)  # the Start menu shortcut
+
+
+def test_the_english_text_says_how_to_change_a_french_page(panel: Path, stick: Path) -> None:
+    copy_to(panel, stick)
+    text = _text(only_folder(stick))
+    french = companion_i18n_bundle("fr")["app"]["language_label"]
+
+    (step,) = [line for line in text.splitlines() if line.startswith("4. In Datacron Companion")]
+    assert f'"English" in the list "{french}"' in step
 
 
 def _large_refused_name(vaults: Vaults) -> str:
