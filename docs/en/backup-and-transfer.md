@@ -71,9 +71,15 @@ read. Keep the copy until you have seen your notes.
 **Where copies are looked for:** in the folders named `Datacron ...` at the top of the disks
 (emergency copies, and backups kept in `Datacron Backups`), and in the backup folders this computer
 already knows. On Windows, the disk of Windows is not searched; on macOS and Linux, the disks
-mounted under `/Volumes`, `/media`, `/run/media` and `/mnt` are. A copy that is somewhere else:
-type its path, or the path of its folder, in the panel (in File Explorer, right-click it and choose
-**Copy as path**).
+mounted under `/Volumes`, `/media`, `/run/media` and `/mnt` are.
+
+**A copy that is somewhere else:** in the field **Or the full path of another copy (.zip), or of its
+folder**, type or paste its path, or the path of its folder, then press **Enter** (in File Explorer,
+right-click it and choose **Copy as path**). The panel looks there and checks in the list the copy
+you named or, for a folder, its newest usable copy, one with your own notes when there is one. Then
+press **Put my notes back**. If you press that button without pressing Enter first, the first press
+only looks, and the next one starts. When the path gives no copy that can be used, none is checked
+and the page says why; empty the field and press **Enter** to use the list again.
 
 **The new folder** is `Datacron` in your home folder, or `Datacron 2` and so on when that name is
 taken. The notes are in `notes` and, for a copy that has a separate memory, what the assistants

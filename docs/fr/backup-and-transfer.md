@@ -74,8 +74,16 @@ dossier ; la copie est seulement lue. Garde la copie tant que tu n'as pas vu tes
 (copies d'urgence, et sauvegardes rangées dans `Datacron Backups`), et dans les dossiers de
 sauvegarde que cet ordinateur connaît déjà. Sous Windows, le disque de Windows n'est pas fouillé ;
 sous macOS et Linux, les disques montés sous `/Volumes`, `/media`, `/run/media` et `/mnt` le sont.
-Pour une copie rangée ailleurs : tape son chemin, ou celui de son dossier, dans le panneau (dans
-l'Explorateur de fichiers, clic droit dessus puis **Copier en tant que chemin d'accès**).
+
+**Pour une copie rangée ailleurs :** dans le champ **Ou le chemin complet d'une autre copie (.zip),
+ou de son dossier**, tape ou colle son chemin, ou celui de son dossier, puis appuie sur **Entrée**
+(dans l'Explorateur de fichiers, clic droit dessus puis **Copier en tant que chemin d'accès**). Le
+panneau cherche à cet endroit et coche dans la liste la copie nommée ou, pour un dossier, sa copie
+utilisable la plus récente, avec tes propres notes quand il y en a une. Appuie ensuite sur
+**Remettre mes notes en place**. Si tu appuies sur ce bouton sans avoir appuyé sur Entrée, le premier
+appui ne fait que chercher, et le suivant démarre. Quand le chemin ne donne aucune copie utilisable,
+rien n'est coché et la page dit pourquoi ; vide le champ et appuie sur **Entrée** pour revenir à la
+liste.
 
 **Le nouveau dossier** est `Datacron` dans ton dossier personnel, ou `Datacron 2` et ainsi de suite
 quand ce nom est pris. Les notes sont dans `notes` et, pour une copie qui a une mémoire séparée, ce
