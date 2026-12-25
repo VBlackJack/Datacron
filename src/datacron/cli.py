@@ -184,7 +184,7 @@ from datacron.setup_wizard import (
 )
 
 if TYPE_CHECKING:
-    from datacron.config_contract import ConfigValuesFileError
+    from datacron.config_contract import CompanionProfileSnapshot, ConfigValuesFileError
     from datacron.eval.baseline import BaselineComparison
     from datacron.migration import MigrationResult
     from datacron.reliability import ReliabilityScan, ReliabilityViolation
@@ -4237,6 +4237,14 @@ def _decode_config_set_values(
     return cast("dict[str, Any]", decoded)
 
 
+def _read_person_companion_profile() -> CompanionProfileSnapshot:
+    """Read the profile, one that says no language in the language of the person."""
+    from datacron.config_contract import read_companion_profile  # noqa: PLC0415
+
+    with unstored_ui_language(person_locale()):
+        return read_companion_profile()
+
+
 @config_app.command("set", help=t("cli.config.set_help"))
 def config_set_cmd(
     values_json: str | None = typer.Option(
@@ -4298,7 +4306,6 @@ def config_set_cmd(
         ConfigReadOnlyError,
         ConfigValuesFileError,
         merge_companion_profile_values,
-        read_companion_profile,
         read_values_file_text,
         read_vault_config_snapshot,
         write_companion_profile_cas,
@@ -4337,7 +4344,7 @@ def config_set_cmd(
                 err=True,
             )
             raise typer.Exit(code=ConfigReadOnlyError.exit_code)
-        current_comp = read_companion_profile()
+        current_comp = _read_person_companion_profile()
         # Without an explicit precondition, guard against an edit made between this
         # read and the write: the merge is based on the content just read.
         comp_expected_hash = (
@@ -4352,7 +4359,7 @@ def config_set_cmd(
                 allow_reset=reset_invalid,
             )
             # Otherwise the write would record a language that nobody chose.
-            merged_comp.setdefault("ui_language", person_locale())
+            merged_comp.setdefault("ui_language", current_comp.profile.ui_language)
             comp_snap = write_companion_profile_cas(
                 merged_comp,
                 expected_hash=comp_expected_hash,

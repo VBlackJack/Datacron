@@ -440,6 +440,29 @@ def test_config_set_of_another_field_keeps_a_stored_language(
     assert _stored(tmp_path)["ui_language"] == "fr"
 
 
+def test_config_set_reset_of_a_damaged_profile_keeps_its_language(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _system(monkeypatch, "en_US")
+    _write(tmp_path, json.dumps({"ui_language": "fr", "cli_timeout_seconds": 7}))
+
+    result = _runner.invoke(
+        app,
+        [
+            "config",
+            "set",
+            "--target",
+            "companion",
+            "--reset-invalid",
+            "--values-json",
+            json.dumps({"cli_timeout_seconds": 60}),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _stored(tmp_path)["ui_language"] == "fr"
+
+
 def test_the_companion_shortcut_passes_the_language_of_the_installer() -> None:
     text = _INSTALLER.read_text(encoding="utf-8")
     start = text.index("function CompanionShortcutParameters")
