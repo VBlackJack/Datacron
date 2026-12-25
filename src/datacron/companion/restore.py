@@ -76,7 +76,7 @@ job::
 
     {"kind": "restore", "status": "running" | "done" | "failed" | "stopped",
      "step": "preparing" | "checking" | "writing" | "finishing",
-     "done": int, "total": int,     # files, both passes; 0 while preparing
+     "done": int, "total": int,     # files begun in the two passes; 0 while preparing
      "can_stop": bool, "stopping": bool, "archive": str, "target": str}
 
 A ``done`` job adds ``result``::
@@ -887,11 +887,18 @@ class _Job(threading.Thread):
         self.outcome: dict[str, Any] = {}
 
     def check(self) -> None:
-        """Before each file of the two passes."""
+        """Before each file of the two passes, and before each piece of a file."""
         if self.stop.is_set():
             raise _StoppedError
+
+    def file(self) -> None:
+        """Before each file of the two passes: what the progress counts."""
+        self.check()
         self.done = min(self.done + 1, self.total)
-        self.current = "checking" if self.done <= self.total // 2 else "writing"
+
+    def writing(self) -> None:
+        """The copy is checked: the files are written from now on."""
+        self.current = "writing"
 
     def between(self) -> None:
         """Before the move into place, and between two of its tries."""
@@ -962,6 +969,7 @@ class _Job(threading.Thread):
             notes = _reserve(base, created)
             taken = True  # from here on, what is extracted in ``base`` is ours
             memory = base / _MEMORY_NAME if row["layout"] == "dual" else None
+            self.current = "checking"
             result = import_archive(
                 archive,
                 notes,
@@ -969,6 +977,8 @@ class _Job(threading.Thread):
                 enforce_system_policy(get_settings()),
                 live_roots=in_use,
                 check=self.check,
+                on_file=self.file,
+                on_write=self.writing,
                 move_seconds=_MOVE_SECONDS,
                 between_moves=self.between,
             )

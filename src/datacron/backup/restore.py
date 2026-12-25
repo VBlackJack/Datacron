@@ -277,13 +277,16 @@ def import_archive(
     dry_run: bool = False,
     live_roots: Sequence[Path] = (),
     check: Callable[[], None] | None = None,
+    on_file: Callable[[], None] | None = None,
+    on_write: Callable[[], None] = _go_on,
     move_seconds: float = 0.0,
     between_moves: Callable[[], None] = _go_on,
 ) -> ImportResult:
     """Verify ``archive`` and restore it into empty or missing folders.
 
     For a caller that someone waits for: ``check`` is called before each file of both
-    passes, and ``between_moves`` before the move into place and between two of its
+    passes and each of their chunks, ``on_file`` once per file of each pass,
+    ``on_write`` when the first file is about to be written, and ``between_moves`` before the move into place and between two of its
     tries; either may raise to stop. A move that the system refuses is tried again for
     ``move_seconds``.
     """
@@ -291,6 +294,8 @@ def import_archive(
     source = archive.expanduser().resolve()
     # Given only when asked for: without it, both passes are called as they always were.
     watched = {} if check is None else {"check": check}
+    if on_file is not None:
+        watched["on_file"] = on_file
     manifest = verify_archive(source, **watched)
     if manifest.layout == LAYOUT_DUAL and memory_vault is None:
         raise BackupError("backup.error.memory_target_required")
@@ -319,6 +324,7 @@ def import_archive(
             temporary.mkdir()
             temporaries.append(temporary)
         docs, memory = temporaries[0], temporaries[-1]
+        on_write()
         try:
             manifest, renamed, merged = extract_archive(
                 source, {DOCS_ROLE: docs, MEMORY_ROLE: memory}, **watched

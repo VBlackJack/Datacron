@@ -766,7 +766,7 @@ def _at_file(
 ) -> threading.Event:
     """Keep the job before one file of its two passes."""
     reached = threading.Event()
-    real = panel_restore._Job.check
+    real = panel_restore._Job.file
     calls: list[int] = []
 
     def check(job: Any) -> None:
@@ -776,7 +776,7 @@ def _at_file(
             released.wait(JOB_SECONDS)
         real(job)
 
-    monkeypatch.setattr(panel_restore._Job, "check", check)
+    monkeypatch.setattr(panel_restore._Job, "file", check)
     return reached
 
 

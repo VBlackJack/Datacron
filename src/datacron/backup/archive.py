@@ -2152,6 +2152,7 @@ def _verify_members(
     manifest: Manifest,
     roots: Mapping[str, Path] | None,
     check: Callable[[], None] = _no_check,
+    on_file: Callable[[], None] = _no_check,
 ) -> tuple[dict[ArchiveEntry, Path], list[tuple[str, str]], list[tuple[str, str]]]:
     """Check every member, writing it under ``roots`` when given.
 
@@ -2171,6 +2172,7 @@ def _verify_members(
     made: dict[Path, dict[str, Path]] = {}
     for entry in manifest.files:
         check()
+        on_file()
         if roots is None:
             content = _copy_member(archive, entry, None, check)
         else:
@@ -2217,14 +2219,20 @@ def archive_readable(path: Path) -> bool | None:
         return False
 
 
-def verify_archive(path: Path, *, check: Callable[[], None] = _no_check) -> Manifest:
+def verify_archive(
+    path: Path,
+    *,
+    check: Callable[[], None] = _no_check,
+    on_file: Callable[[], None] = _no_check,
+) -> Manifest:
     """Prove every file, name, hash, and the journal, configuration and identities.
 
     ``check`` is called before each file and each of its chunks, and may raise to stop.
+    ``on_file`` is called once per file, before it is read: it is what counts them.
     """
     with _opened(path) as archive:
         manifest = _read_members(archive)
-        _verify_members(archive, manifest, None, check)
+        _verify_members(archive, manifest, None, check, on_file)
     return manifest
 
 
@@ -2248,17 +2256,22 @@ def _make_git_folders(
 
 
 def extract_archive(
-    path: Path, roots: Mapping[str, Path], *, check: Callable[[], None] = _no_check
+    path: Path,
+    roots: Mapping[str, Path],
+    *,
+    check: Callable[[], None] = _no_check,
+    on_file: Callable[[], None] = _no_check,
 ) -> tuple[Manifest, list[tuple[str, str]], list[tuple[str, str]]]:
     """Verify and write every file under the folder of its role, restoring its mtime.
 
     ``roots`` are empty folders the caller created: every file is opened exclusively.
     Return the manifest, the files that had to be renamed and the folders merged.
-    ``check`` is called before each file, and may raise to stop.
+    ``check`` is called before each file and each of its chunks, and may raise to stop.
+    ``on_file`` is called once per file, before it is written.
     """
     with _opened(path) as archive:
         manifest = _read_members(archive)
-        written, renamed, merged = _verify_members(archive, manifest, roots, check)
+        written, renamed, merged = _verify_members(archive, manifest, roots, check, on_file)
     _make_git_folders(manifest.files, written)
     for entry, target in written.items():
         os.utime(target, ns=(entry.mtime_ns, entry.mtime_ns))
