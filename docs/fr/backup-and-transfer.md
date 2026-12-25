@@ -579,9 +579,9 @@ La carte **Sauvegarde** dit toujours où vont les sauvegardes.
 1. Clique sur **Choisir où sauvegarder** (ou **Changer de dossier** quand une sauvegarde est déjà
    en place).
 2. Clique sur une proposition, ou tape le chemin complet d'un dossier et clique sur **Vérifier ce
-   dossier**. Les propositions sont tes comptes OneDrive et, sous Windows, tes autres disques et
-   disques amovibles. Une lettre de lecteur qui n'est pas un disque (le lecteur d'un client cloud,
-   par exemple) n'est pas proposée.
+   dossier**. Sous Windows, les propositions sont tes comptes OneDrive, tes autres disques et tes
+   disques amovibles ; ailleurs, tape le chemin. Une lettre de lecteur qui n'est pas un disque (le
+   lecteur d'un client cloud, par exemple) n'est pas proposée.
 3. Lis ce qui serait sauvegardé.
 4. Pour un dossier qui n'est pas reconnu comme synchronisé, réponds si un programme l'envoie sur
    internet. **Oui** le traite comme un dossier synchronisé.

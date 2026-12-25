@@ -544,9 +544,10 @@ For each copy, the list gives its date, size and folder, then:
 The backup card always says where the backups go.
 
 1. Click **Choose where to save** (or **Change the folder** when a backup is already set up).
-2. Click a proposal, or type the full path of a folder and click **Check this folder**. The
-   proposals are your OneDrive accounts and, on Windows, your other disks and removable disks. A
-   drive letter that is not a disk (a cloud client's drive, for example) is not proposed.
+2. Click a proposal, or type the full path of a folder and click **Check this folder**. On
+   Windows, the proposals are your OneDrive accounts, your other disks and removable disks;
+   elsewhere, type the path. A drive letter that is not a disk (a cloud client's drive, for
+   example) is not proposed.
 3. Read what would be saved.
 4. For a folder that is not recognised as synced, answer whether a program sends it to the
    internet. **Yes** treats it as a synced folder.
