@@ -28,7 +28,8 @@ import shutil
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+import uuid
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
@@ -39,6 +40,7 @@ from uuid import uuid4
 
 from datacron.backup import BackupError, printable
 from datacron.backup.layout import ensure_allowed_path
+from datacron.core.markdown_headings import split_markdown_lines
 from datacron.core.paths import is_within, strip_extended_length_prefix
 from datacron.i18n import t
 
@@ -54,16 +56,22 @@ __all__ = [
     "DiskInReach",
     "FolderLook",
     "Suggestion",
+    "account_root",
     "begin_look",
+    "begin_onedrive_look",
     "bounded_look",
     "check_destination",
+    "desktop_folder",
     "disk_label",
     "disks_in_reach",
+    "downloads_folder",
+    "file_system_of",
     "fixed_drives",
     "is_absent_winerror",
     "is_network_path",
     "is_synced",
     "is_synced_for_panel",
+    "limits_file_size",
     "mark_destination",
     "marker_of",
     "off_system_disk",
@@ -75,6 +83,7 @@ __all__ = [
     "require_marked",
     "resolve_destination",
     "same_volume",
+    "sent_online",
     "suggestions",
     "unreachable_folder",
     "volume_name",
@@ -103,6 +112,16 @@ _ONEDRIVE_FOLDER_PREFIX: Final[str] = "onedrive - "
 # Where macOS keeps what OneDrive, Dropbox, Google Drive and iCloud upload, casefolded.
 _LIBRARY_FOLDER: Final[str] = "library"
 _SYNCED_LIBRARY_FOLDERS: Final[frozenset[str]] = frozenset({"cloudstorage", "mobile documents"})
+_CLOUD_STORAGE_FOLDER: Final[str] = "cloudstorage"
+# Folders that other drives name after themselves, casefolded.
+_KNOWN_DRIVE_FOLDERS: Final[frozenset[str]] = frozenset(
+    {"proton drive", "dropbox", "nextcloud", "iclouddrive", "google drive", "pclouddrive", "kdrive"}
+)
+# A second or a team account: the program adds a number, a name in brackets, or for
+# Dropbox puts the name of the team first.
+_KNOWN_DRIVE_NAME: Final[re.Pattern[str]] = re.compile(
+    rf"(?:{'|'.join(sorted(map(re.escape, _KNOWN_DRIVE_FOLDERS)))})(?:[0-9]+| \(.*\))?|.* dropbox"
+)
 _NETWORK_PREFIXES: Final[tuple[str, ...]] = ("\\\\", "//")
 _DRIVE_REMOVABLE: Final[int] = 2
 _DRIVE_FIXED: Final[int] = 3
@@ -165,6 +184,12 @@ _QUERY_BYTES: Final[int] = 12
 _FILE_SHARE_READ_WRITE: Final[int] = 0x3
 _OPEN_EXISTING: Final[int] = 3
 _VOLUME_NAME_CHARS: Final[int] = 261
+_DOWNLOADS_ID: Final[str] = "374DE290-123F-4565-9164-39C4925E467B"
+_DESKTOP_ID: Final[str] = "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"
+# KF_FLAG_DONT_VERIFY: the path is wanted even while the folder is missing or offline.
+_KNOWN_FOLDER_FLAGS: Final[int] = 0x4000
+# Where Linux keeps the folders of a person, under the configuration folder.
+_XDG_DIRS_FILE: Final[str] = "user-dirs.dirs"
 _FILE_READ_ONLY_VOLUME: Final[int] = 0x00080000
 # Outside Windows, the file systems of a real disk. A network share and a cloud drive
 # mounted as a folder have others, and are never listed.
@@ -473,20 +498,53 @@ def _can_be_proposed(drive: Path, vault_roots: Sequence[Path]) -> bool:
         return False
 
 
+def _account_of(variable: str, environ: Mapping[str, str]) -> list[Suggestion]:
+    """Return the folder one OneDrive variable names; none when it cannot be read."""
+    try:
+        return onedrive_accounts({variable: environ.get(variable, "")})
+    except (OSError, ValueError, RuntimeError):  # a locked or refused disk
+        return []
+
+
+def _once_each(accounts: Iterable[Suggestion]) -> list[Suggestion]:
+    """Keep the first account of each folder."""
+    found: dict[PurePath, Suggestion] = {}
+    for item in accounts:
+        found.setdefault(_spelled(item.path), item)
+    return list(found.values())
+
+
+def begin_onedrive_look(
+    environ: Mapping[str, str] | None = None,
+) -> Callable[[float], tuple[list[Suggestion], bool]]:
+    """Start looking for the OneDrive folders and return what waits for them.
+
+    What is returned after the wait is the accounts that answered, company first, and
+    whether one did not answer yet. Each variable is looked at in its own thread: a
+    folder on a disk that is locked, refused or silent hides no other.
+    """
+    values = os.environ if environ is None else environ
+    looks = [
+        begin_look(("onedrive", variable, raw), partial(_account_of, variable, {variable: raw}))
+        for variable, _kind in _ONEDRIVE_VARIABLES
+        if (raw := values.get(variable, "").strip())
+    ]
+
+    def wait(seconds: float) -> tuple[list[Suggestion], bool]:
+        deadline = time.monotonic() + seconds
+        answers = [look(max(0.0, deadline - time.monotonic())) for look in looks]
+        found = _once_each(item for answer in answers for item in answer or ())
+        return found, any(answer is None for answer in answers)
+
+    return wait
+
+
 def _onedrive_rows(environ: Mapping[str, str]) -> list[Suggestion]:
     """Like ``onedrive_accounts``, one variable at a time: one that fails hides no other."""
-    rows: list[Suggestion] = []
-    seen: set[PurePath] = set()
-    for variable, _kind in _ONEDRIVE_VARIABLES:
-        try:
-            accounts = onedrive_accounts({variable: environ.get(variable, "")})
-        except (OSError, ValueError, RuntimeError):
-            continue
-        for item in accounts:
-            if _spelled(item.path) not in seen:
-                seen.add(_spelled(item.path))
-                rows.append(Suggestion(item.kind, item.path / BACKUPS_SUBFOLDER))
-    return rows
+    accounts = _once_each(
+        item for variable, _kind in _ONEDRIVE_VARIABLES for item in _account_of(variable, environ)
+    )
+    return [Suggestion(item.kind, item.path / BACKUPS_SUBFOLDER) for item in accounts]
 
 
 def _platform() -> str:
@@ -891,3 +949,141 @@ def check_destination(path: Path, vault_roots: Sequence[Path]) -> None:
         if inside:
             raise BackupError("backup.error.inside_vault", path=str(path), vault=str(root))
     ensure_allowed_path(path)
+
+
+def file_system_of(folder: Path) -> str:
+    """Return the file system that holds ``folder``, empty when it cannot be told."""
+    if _platform() == "win32":
+        facts = volume_name(folder)
+        return facts[1] if facts else ""
+    mount = _mount_of(folder, _mount_table())
+    return mount[1] if mount else ""
+
+
+def _mount_of(folder: Path, table: Mapping[str, tuple[str, bool]]) -> tuple[Path, str] | None:
+    """Return the longest mount that holds ``folder``, with its file system."""
+    for candidate in (folder, *folder.parents):
+        held = table.get(str(candidate))
+        if held is not None:
+            return candidate, held[0]
+    return None
+
+
+def limits_file_size(folder: Path, system: str) -> bool:
+    """Whether ``folder`` is on a disk that cannot hold a file above 4 GiB.
+
+    A drive that only pretends to be a disk may report anything, and an unknown file
+    system is never a reason to refuse.
+    """
+    if system.upper() not in FAT_SYSTEMS:
+        return False
+    return _platform() != "win32" or on_disk_volume(folder)
+
+
+def _on_removable_disk(folder: Path) -> bool:
+    if _platform() == "win32":
+        if not on_disk_volume(folder):
+            return False
+        root = Path(f"{PureWindowsPath(folder).drive}\\")
+        return root in removable_drives() or _bus_type(root) in _PORTABLE_BUSES
+    mount = _mount_of(folder, _mount_table())
+    if mount is None or mount[0] == _SYSTEM_ROOT or not _under_mount_root(mount[0]):
+        return False
+    # A share or a cloud drive mounted there is no disk that a person takes away.
+    return mount[1] in _DISK_SYSTEMS and _can_be_taken_away(mount[0])
+
+
+def sent_online(folder: Path) -> Literal["yes", "maybe", "no"]:
+    """Say whether what is put in ``folder`` is uploaded."""
+    if is_synced_for_panel(folder) or any(map(_is_known_drive, folder.parts)):
+        return "yes"
+    return "no" if _on_removable_disk(folder) else "maybe"
+
+
+def _is_known_drive(part: str) -> bool:
+    return _KNOWN_DRIVE_NAME.fullmatch(part.casefold()) is not None
+
+
+def account_root(folder: Path) -> Path | None:
+    """Return the top of the drive that uploads ``folder``, when it can be told."""
+    spelled = _spelled(folder)
+    for variable, _kind in _ONEDRIVE_VARIABLES:
+        raw = os.environ.get(variable, "").strip()
+        if raw and spelled.is_relative_to(_spelled(raw)):
+            return Path(raw)
+    parts = [part.casefold() for part in folder.parts]
+    for index, part in enumerate(parts):
+        if (
+            part == _ONEDRIVE_FOLDER
+            or part.startswith(_ONEDRIVE_FOLDER_PREFIX)
+            or _is_known_drive(part)
+        ):
+            return Path(*folder.parts[: index + 1])
+        if index and parts[index - 1] == _LIBRARY_FOLDER and part in _SYNCED_LIBRARY_FOLDERS:
+            # CloudStorage holds one folder per drive; iCloud is one drive.
+            depth = index + 2 if part == _CLOUD_STORAGE_FOLDER else index + 1
+            return Path(*folder.parts[:depth])
+    drive = PureWindowsPath(folder).drive
+    if (
+        _platform() == "win32"
+        and len(drive) == _LETTER_DRIVE_CHARS
+        and drive.endswith(":")
+        and not on_disk_volume(folder)
+    ):
+        return Path(f"{drive}\\")
+    return None
+
+
+def _windows_known_folder(folder_id: str) -> Path | None:
+    """Ask Windows where a folder of the person is: OneDrive or a policy can move it."""
+    found_folder: Path | None = None
+    if sys.platform == "win32":
+        identifier = ctypes.create_string_buffer(uuid.UUID(folder_id).bytes_le)
+        found = ctypes.c_wchar_p()
+        shell32 = ctypes.windll.shell32
+        if (
+            shell32.SHGetKnownFolderPath(identifier, _KNOWN_FOLDER_FLAGS, None, ctypes.byref(found))
+            == 0
+        ):
+            found_folder = Path(found.value) if found.value else None
+        # The caller frees the text, whether or not the folder was found.
+        ctypes.windll.ole32.CoTaskMemFree(found)
+    return found_folder
+
+
+def _xdg_folder(key: str) -> Path | None:
+    """Return the folder Linux names ``key`` for this person, when it names one."""
+    home = Path.home()
+    config = os.environ.get("XDG_CONFIG_HOME", "").strip() or str(home / ".config")
+    try:
+        text = (Path(config) / _XDG_DIRS_FILE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    for line in split_markdown_lines(text):
+        name, _, value = line.strip().partition("=")
+        if name != key:
+            continue
+        value = value.strip().strip('"')
+        folder = Path(value.replace("$HOME", str(home), 1))
+        # The home folder itself is how a desktop says there is no such folder.
+        return folder if folder.is_absolute() and folder != home else None
+    return None
+
+
+def _person_folder(folder_id: str, xdg_key: str, name: str) -> Path:
+    found: Path | None = None
+    if _platform() == "win32":
+        found = _windows_known_folder(folder_id)
+    elif _platform() == "linux":
+        found = _xdg_folder(xdg_key)
+    return found or Path.home() / name
+
+
+def downloads_folder() -> Path:
+    """Return the Downloads folder of the current user."""
+    return _person_folder(_DOWNLOADS_ID, "XDG_DOWNLOAD_DIR", "Downloads")
+
+
+def desktop_folder() -> Path:
+    """Return the desktop of the current user."""
+    return _person_folder(_DESKTOP_ID, "XDG_DESKTOP_DIR", "Desktop")

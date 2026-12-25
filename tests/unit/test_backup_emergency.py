@@ -1171,3 +1171,32 @@ def test_the_installer_gives_its_room_to_the_files_beside_the_copy(
         assert (done["aside"], done["installer"]) == (0, True)
         assert [row["name"] for row in done["missing"]] == [f"docs/{name}"]
         assert (folder / copying.INSTALLER_NAME).is_file()
+
+
+@pytest.mark.usefixtures("swept")
+def test_the_packing_of_the_copy_reports_its_bytes_and_promises_no_time(
+    vaults: Vaults, panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told: list[tuple[int, int, int | None, int]] = []
+    real = panel_emergency._Job.amount
+
+    def amount(job: Any, done: int, total: int) -> None:
+        real(job, done, total)
+        if job.current == "packing":
+            # A step that is long and silent: neither a time left nor "stalled" for it.
+            job.step_started -= 60
+            job.moved -= 120
+            said = job.progress()
+            told.append((done, total, said["seconds_left"], said["stalled_seconds"]))
+
+    monkeypatch.setattr(panel_emergency._Job, "amount", amount)
+
+    done = copy_to(panel, stick)
+
+    assert done["status"] == "done"
+    assert told
+    total = told[0][1]
+    assert total > 0
+    assert (told[0][0], told[-1][0]) == (0, total)
+    assert [row[0] for row in told] == sorted(row[0] for row in told)
+    assert {row[1:] for row in told} == {(total, None, 0)}

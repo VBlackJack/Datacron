@@ -138,6 +138,14 @@ def _no_real_documents_folder(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_known_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reads or writes the Downloads folder or the desktop of the developer."""
+    monkeypatch.setattr(
+        "datacron.backup.destinations._windows_known_folder", lambda _identifier: None
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_real_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test asks or changes the task scheduler of the machine that runs it."""
 

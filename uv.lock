@@ -349,6 +349,7 @@ source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
     { name = "click" },
+    { name = "cryptography" },
     { name = "mcp" },
     { name = "mistletoe" },
     { name = "pydantic" },
@@ -389,6 +390,7 @@ dev = [
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "click", specifier = ">=8.2" },
+    { name = "cryptography", specifier = ">=43.0.1" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28.1" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.112" },
     { name = "mcp", specifier = ">=2.3.0,<3" },

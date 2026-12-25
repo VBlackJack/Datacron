@@ -28,11 +28,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 from uuid import uuid4
 
 from datacron.backup import BackupError
-from datacron.backup.archive import Manifest, extract_archive, verify_archive
+from datacron.backup.archive import Manifest, Opener, extract_archive, verify_archive
 from datacron.backup.layout import (
     DOCS_ROLE,
     LAYOUT_DUAL,
@@ -281,6 +281,7 @@ def import_archive(
     on_write: Callable[[], None] = _go_on,
     move_seconds: float = 0.0,
     between_moves: Callable[[], None] = _go_on,
+    opener: Opener | None = None,
 ) -> ImportResult:
     """Verify ``archive`` and restore it into empty or missing folders.
 
@@ -289,13 +290,14 @@ def import_archive(
     ``on_write`` when the first file is about to be written, and ``between_moves`` before
     the move into place and between two of its tries; ``check`` and ``between_moves``
     may raise to stop. A move that the system refuses is tried again for
-    ``move_seconds``.
+    ``move_seconds``. ``opener``, when given, is read by both passes in place of
+    ``archive``, which only names it.
     """
     ensure_writable(settings)
     source = archive.expanduser().resolve()
     # Given only when asked for: without it, both passes are called as they always were.
-    asked = (("check", check), ("on_file", on_file))
-    watched = {name: call for name, call in asked if call is not None}
+    asked = (("check", check), ("on_file", on_file), ("opener", opener))
+    watched: dict[str, Any] = {name: call for name, call in asked if call is not None}
     manifest = verify_archive(source, **watched)
     if manifest.layout == LAYOUT_DUAL and memory_vault is None:
         raise BackupError("backup.error.memory_target_required")

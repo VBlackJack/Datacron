@@ -193,7 +193,14 @@ class CopyFailedError(Exception):
     """The copy did not finish; ``left`` says whether something of it is on the disk."""
 
     def __init__(
-        self, reason: str, *, left: str, detail: str = "", needed: int = 0, free: int = 0
+        self,
+        reason: str,
+        *,
+        left: str,
+        detail: str = "",
+        needed: int = 0,
+        free: int = 0,
+        where: str = "",
     ) -> None:
         super().__init__(reason)
         self.reason = reason
@@ -201,6 +208,8 @@ class CopyFailedError(Exception):
         self.detail = detail
         self.needed = needed
         self.free = free
+        # For a lack of room: ``computer`` or ``place``; a locked copy tells them apart.
+        self.where = where
 
 
 class Progress(Protocol):
@@ -213,7 +222,7 @@ class Progress(Protocol):
         """Enter ``preparing``, ``packing``, ``writing``, ``checking``, ``finishing``, ``aside``."""
 
     def amount(self, done: int, total: int) -> None:
-        """Bytes written or read back in this step, out of ``total``."""
+        """Bytes packed, written or read back in this step, out of ``total``."""
 
     def files(self, count: int) -> None:
         """Files gathered so far."""
@@ -758,9 +767,9 @@ def readme(
     return "\r\n".join(text.split("\n")).encode("utf-8-sig")
 
 
-def _write_text(folder: Path, content: bytes) -> None:
-    partial = folder / f".{README_NAME}{_PARTIAL_SUFFIX}"
-    target = folder / README_NAME
+def _write_text(folder: Path, content: bytes, name: str = README_NAME) -> None:
+    partial = folder / f".{name}{_PARTIAL_SUFFIX}"
+    target = folder / name
     try:
         with partial.open("xb") as stream:
             stream.write(content)
@@ -855,6 +864,7 @@ class _Copy:
             on_sent=lambda done: progress.amount(done, self._sent),
             on_read=lambda done: _read_back(progress, done, self._sent),
             on_file=progress.files,
+            on_pack=progress.amount,
             lock_wait_seconds=_LOCK_WAIT_SECONDS,
         )
 

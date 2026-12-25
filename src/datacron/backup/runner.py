@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -59,7 +59,7 @@ from datacron.backup.settings import (
 )
 from datacron.backup.status import failure_of, note_error
 from datacron.core.config import Settings
-from datacron.core.paths import strip_prefix_from_error
+from datacron.core.paths import openable_path, strip_prefix_from_error
 from datacron.core.vault_writer import VaultLockBusyError
 
 __all__ = [
@@ -136,6 +136,7 @@ def export_archive(
     include_documents: bool = False,
     on_phase: PhaseHook | None = None,
     watch: Watch | None = None,
+    publish: Callable[[Path, Path], None] | None = None,
 ) -> tuple[Manifest, list[Notice], int]:
     """Write one verified archive at ``output``; return it, the notices, the notes left out.
 
@@ -144,11 +145,12 @@ def export_archive(
 
     With ``watch``, someone is waiting to leave with the archive: the run lock, which
     only spaces two runs, is not taken, and :class:`~datacron.backup.archive.Watch` says
-    what else changes.
+    what else changes. ``publish`` is given the verified archive and the target, and
+    writes what goes there in place of a copy of the archive.
     """
     ensure_writable(settings)
     target = export_target(output, sources)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    openable_path(target.parent).mkdir(parents=True, exist_ok=True)
     sources = replace(sources, include_documents=include_documents)
     spaced = hold_run_lock(profile_key(sources.memory_base)) if watch is None else nullcontext()
     with (
@@ -166,7 +168,9 @@ def export_archive(
             manifest = write_archive(
                 snapshot, built, include_history=include_history, on_phase=on_phase, watch=watch
             )
-            if watch is None:
+            if publish is not None:
+                publish(built, target)
+            elif watch is None:
                 publish_file(built, target)
             else:
                 publish_file(built, target, watch=watch)
@@ -545,7 +549,11 @@ def verify_named_archive(target: str) -> tuple[Path, Manifest]:
         manifest = verify_archive(path)
     except BackupError as exc:
         # An archive of a newer format is not damaged: this release cannot read it.
-        if exc.key not in {"backup.error.archive_missing", "backup.error.newer_format"}:
+        if exc.key not in {
+            "backup.error.archive_missing",
+            "backup.error.newer_format",
+            "backup.error.locked_copy",
+        }:
             mark(False)
         raise
     mark(True)
