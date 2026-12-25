@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import json
 import os
 import shlex
 import shutil
@@ -31,6 +32,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from datacron import companion as companion_module
 from datacron.backup import archive as archiving
 from datacron.backup import device
 from datacron.backup import emergency as copying
@@ -839,6 +841,15 @@ def test_the_text_leads_to_the_notes_with_the_words_of_the_installer(
         for prefix, lines in (("english.", iss), ("", french)):
             (line,) = [item for item in lines if item.startswith(f"{prefix}{key}=")]
             assert f'"{line.split("=", 1)[1].strip()}"' in text, key
+    # The last page: its checkbox opens the panel on the folders just chosen.
+    (offered,) = [item for item in iss if "Flags: postinstall" in item]
+    assert 'Description: "{cm:OpenCompanion}"' in offered
+    assert "--switch-to-preset" in offered
+    for prefix, lines in (("english.", iss), ("", french)):
+        (line,) = [item for item in lines if item.startswith(f"{prefix}OpenCompanion=")]
+        assert f'"{line.split("=", 1)[1].strip()}"' in text
+    assert "then click Finish." in text
+    assert "puis cliquez sur Terminer." in text
     assert "C:\\Datacron\\memory" in text
     assert "update Datacron" in text
     assert "mettre Datacron à jour" in text
@@ -930,3 +941,157 @@ def test_the_sentences_name_no_cause_nor_system_they_cannot_know(language: str) 
 
     assert "assistant" not in unlocked.casefold()
     assert "Windows" not in denied
+
+
+class _IdleServer:
+    def serve_forever(self) -> None:
+        return None
+
+    def server_close(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_the_last_step_of_the_text_shows_the_notes_where_another_folder_was_stored(
+    panel: Path, stick: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    copy_to(panel, stick)
+    (step,) = [
+        line
+        for line in _text(only_folder(stick)).split("\r\n")
+        if line.startswith("5. ") and ("The notes" in line) is (language == "en")
+    ]
+    # A Start menu shortcut never replaces a folder already stored: it is not the way.
+    assert "Start menu" not in step
+    assert "menu D" not in step
+    checkbox = "Open Datacron Companion" if language == "en" else "Ouvrir Datacron Companion"
+    assert f'"{checkbox}"' in step
+
+    old, notes = tmp_path / "old-notes", tmp_path / "new-notes"
+    for folder in (old, notes):
+        folder.mkdir()
+    laptop = tmp_path / "laptop.json"
+    laptop.write_text(json.dumps({"vault_path": str(old)}), encoding="utf-8")
+    monkeypatch.setenv("DATACRON_COMPANION_CONFIG", str(laptop))
+    monkeypatch.setattr(
+        companion_module,
+        "create_companion_server",
+        lambda *, port: (_IdleServer(), "http://127.0.0.1:0/", "token"),
+    )
+
+    def launch(*flags: str) -> str:
+        words = ["companion", "--preset-vault", str(notes), *flags, "--no-browser"]
+        result = CliRunner().invoke(app, words)
+        assert result.exit_code == 0, result.output
+        return str(json.loads(laptop.read_text("utf-8"))["vault_path"])
+
+    assert launch() == str(old)  # the Start menu shortcut
+    assert launch("--switch-to-preset") == str(notes.resolve())  # the last page
+
+
+def _large_refused_name(vaults: Vaults) -> str:
+    """A file the usual copy cannot take, large before compression and small after."""
+    name = "é" * 130 + ".md" if sys.platform == "win32" else "Pourquoi ?.md"
+    (vaults.vault / name).write_bytes(bytes(3 * 1024**2))
+    return f"docs/{name}"
+
+
+@pytest.mark.usefixtures("swept")
+@pytest.mark.parametrize("limit", ["fat32", "space"])
+def test_files_too_large_to_be_put_aside_are_not_written_and_stay_named(
+    vaults: Vaults,
+    panel: Path,
+    stick: Path,
+    disks: Disks,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: str,
+) -> None:
+    name = _large_refused_name(vaults)
+    if limit == "fat32":
+        disks.system = "FAT32"
+        monkeypatch.setattr(copying, "_FAT_LIMIT", 2 * 1024**2)
+    else:
+        real = shutil.disk_usage
+
+        def usage(path: Any) -> Any:
+            answer = real(path)
+            return answer._replace(free=2 * 1024**2) if str(stick) in str(path) else answer
+
+        monkeypatch.setattr(shutil, "disk_usage", usage)
+    written: list[Path] = []
+    real_write = copying._write_plain
+
+    def write(target: Path, *args: Any, **kwargs: Any) -> int:
+        written.append(target)
+        return real_write(target, *args, **kwargs)
+
+    monkeypatch.setattr(copying, "_write_plain", write)
+
+    done = copy_to(panel, stick)
+
+    assert (done["status"], done["aside"], written) == ("done", 0, [])
+    assert [row["name"] for row in done["missing"]] == [name]
+    assert not (only_folder(stick) / copying.PLAIN_NAME).exists()
+
+
+@pytest.mark.usefixtures("swept")
+def test_the_files_put_aside_report_their_bytes(
+    vaults: Vaults, panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _large_refused_name(vaults)
+    told: list[tuple[str, int, int]] = []
+    real = panel_emergency._Job.amount
+
+    def amount(job: Any, done: int, total: int) -> None:
+        real(job, done, total)
+        told.append((job.current, done, total))
+
+    monkeypatch.setattr(panel_emergency._Job, "amount", amount)
+
+    done = copy_to(panel, stick)
+
+    assert (done["status"], done["aside"]) == ("done", 1)
+    assert ("aside", 3 * 1024**2, 3 * 1024**2) in told
+
+
+@pytest.mark.usefixtures("swept")
+@pytest.mark.parametrize("moment", ["before", "during"])
+def test_a_cancel_while_files_are_put_aside_keeps_the_finished_copy(
+    vaults: Vaults,
+    panel: Path,
+    stick: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    moment: str,
+) -> None:
+    name = _large_refused_name(vaults)
+    reached, held = threading.Event(), threading.Event()
+    answers: list[dict[str, Any]] = []
+    hook = "step" if moment == "before" else "amount"
+    real = getattr(panel_emergency._Job, hook)
+
+    def hooked(job: Any, *args: Any) -> None:
+        real(job, *args)
+        if job.current == "aside" and not reached.is_set():
+            reached.set()
+            held.wait(60)
+
+    monkeypatch.setattr(panel_emergency._Job, hook, hooked)
+    call(panel_emergency.start_emergency_copy, panel, disk=str(stick))
+    try:
+        assert reached.wait(30)
+        answers.append(call(panel_emergency.get_emergency_progress, panel))
+        answers.append(call(panel_emergency.cancel_emergency_copy, panel))
+    finally:
+        held.set()
+    wait_until(lambda: call(panel_emergency.get_emergency_progress, panel)["status"] != "running")
+    done = call(panel_emergency.get_emergency_progress, panel)
+    folder = only_folder(stick)
+
+    assert [(row["can_stop"], row["stopping"]) for row in answers] == [(True, False), (True, True)]
+    assert (done["status"], done["aside"], done["aside_stopped"]) == ("done", 0, True), done
+    assert [row["name"] for row in done["missing"]] == [name]
+    assert readable(folder, copying.ARCHIVE_NAME)
+    assert sorted(path.name for path in folder.iterdir()) == [
+        copying.ARCHIVE_NAME,
+        copying.README_NAME,
+    ]

@@ -86,6 +86,7 @@ from datacron.i18n import t
 
 __all__ = [
     "ARCHIVE_NAME",
+    "ASIDE_STEP",
     "INSTALLER_NAME",
     "PLAIN_NAME",
     "README_NAME",
@@ -123,6 +124,8 @@ _SPARE_BYTES: Final[int] = 64 * 1024
 # How long the writer locks are tried for before the last pass is made without them.
 _LOCK_WAIT_SECONDS: Final[float] = 10.0
 _PARTIAL_SUFFIX: Final[str] = ".partial"
+# The step of the files put beside a finished copy: the only one a person may still stop.
+ASIDE_STEP: Final[str] = "aside"
 _GONE_LOOK_SECONDS: Final[float] = 3.0
 _LANGUAGES: Final[tuple[str, ...]] = ("fr", "en")
 _SEPARATOR: Final[str] = "=" * 70
@@ -206,7 +209,7 @@ class Progress(Protocol):
         """Raise :class:`CopyStoppedError` when the person asked to stop."""
 
     def step(self, name: str) -> None:
-        """Enter ``preparing``, ``packing``, ``writing``, ``checking`` or ``finishing``."""
+        """Enter ``preparing``, ``packing``, ``writing``, ``checking``, ``finishing``, ``aside``."""
 
     def amount(self, done: int, total: int) -> None:
         """Bytes written or read back in this step, out of ``total``."""
@@ -242,6 +245,8 @@ class CopyResult:
     detail: str = ""
     # Files put in a ZIP beside the usual copy, which cannot take their names.
     aside: int = 0
+    # The person stopped that ZIP: the copy is finished, without those files.
+    aside_stopped: bool = False
     # The folders inside the copy, and those of this computer they were taken from.
     roles: list[str] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)
@@ -589,7 +594,7 @@ def _write_plain(
 
 
 class _Quiet:
-    """Follow a small write made once the copy is sealed: no step nor amount changes."""
+    """Follow the write made beside a sealed copy: its bytes are told, its step stays."""
 
     def __init__(self, progress: Progress) -> None:
         self._progress = progress
@@ -601,7 +606,7 @@ class _Quiet:
         """Stay in the step of the copy."""
 
     def amount(self, done: int, total: int) -> None:
-        self._progress.amount(0, 0)  # the disk is answering
+        self._progress.amount(done, total)
 
     def files(self, count: int) -> None:
         """Nothing is counted."""
@@ -944,11 +949,21 @@ class _Copy:
             if problem.reason == REASON_UNSAFE_NAME
         ]
 
+    def _aside_fits(self, found: Sequence[_Found]) -> bool:
+        """Say whether these files can fit beside the copy, before compression."""
+        total = sum(item.size for item in found)
+        if self._fat and total > _FAT_LIMIT:
+            return False
+        try:
+            return total + _SPARE_BYTES <= shutil.disk_usage(self.folder).free
+        except OSError:
+            return False
+
     def _put_aside(self) -> int:
         """Put beside the copy, under safe names, what it left out for its name.
 
-        Return the size of that ZIP. The copy is sealed: a failure here only leaves
-        those files named as not copied.
+        Return the size of that ZIP. The copy is sealed: a failure here, a lack of room
+        or a cancel only leaves those files named as not copied.
         """
         found: list[_Found] = []
         taken: set[str] = set()
@@ -961,7 +976,10 @@ class _Copy:
         target = self.folder / PLAIN_NAME
         watch = Watch(check=self.progress.check)
         count = size = 0
+        if found and not self._aside_fits(found):
+            return 0
         if found:
+            self.progress.step(ASIDE_STEP)
             try:
                 count = _write_plain(
                     target,
@@ -972,11 +990,16 @@ class _Copy:
                     progress=_Quiet(self.progress),
                 )
                 size = target.stat().st_size
+            except CopyStoppedError:
+                self.result.aside_stopped = True
+                return 0
             except Exception as exc:  # a courtesy never fails the copy
                 _LOGGER.warning(
                     "Files could not be put beside the copy: %s", strip_prefix_from_error(exc)
                 )
                 return 0
+            finally:
+                self.progress.step("finishing")
             if count:
                 self.result.checked = self.result.checked and watch.from_disk
             else:
