@@ -20,7 +20,7 @@ import hashlib
 import json
 import os
 import stat
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -55,7 +55,7 @@ from datacron.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, t
 from datacron.installers.foreign_files import replace_foreign_file
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
 _LOGGER = get_logger(__name__)
 
@@ -88,6 +88,7 @@ __all__ = [
     "read_companion_profile",
     "read_values_file_text",
     "read_vault_config_snapshot",
+    "unstored_ui_language",
     "write_companion_profile_cas",
     "write_vault_config_cas",
 ]
@@ -111,6 +112,9 @@ DEFAULT_CLI_TIMEOUT_SECONDS: Final[int] = 30
 ENV_COMPANION_CONFIG: Final[str] = "DATACRON_COMPANION_CONFIG"
 _APP_DIR_NAME: Final[str] = "Datacron"
 _COMPANION_FILENAME: Final[str] = "companion.json"
+# Language of a profile that says none. The companion command puts the person's here
+# while its panel runs. Not a ContextVar: the request threads must read it too.
+_UNSTORED_LANGUAGE: Final[dict[str, str]] = {"ui_language": "fr"}
 _UTF8_BOM: Final[bytes] = codecs.BOM_UTF8
 _UTF16_BOMS: Final[tuple[bytes, ...]] = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
 _UTF32_BOMS: Final[tuple[bytes, ...]] = (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)
@@ -781,8 +785,28 @@ def companion_config_path() -> Path:
     return _raw_companion_config_path().resolve()
 
 
+@contextmanager
+def unstored_ui_language(language: str) -> Iterator[None]:
+    """Read a profile that says no language in ``language``; nothing is written."""
+    previous = _UNSTORED_LANGUAGE["ui_language"]
+    _UNSTORED_LANGUAGE["ui_language"] = language
+    try:
+        yield
+    finally:
+        _UNSTORED_LANGUAGE["ui_language"] = previous
+
+
+def _readable_language(decoded: object) -> str:
+    """Return the language a refused profile still says, else the unstored one."""
+    if isinstance(decoded, dict):
+        lang = str(decoded.get("ui_language", "")).strip().lower()
+        if lang in SUPPORTED_LOCALES:
+            return lang
+    return _UNSTORED_LANGUAGE["ui_language"]
+
+
 def _validate_companion_profile(raw: Mapping[str, Any]) -> CompanionProfile:
-    lang = str(raw.get("ui_language", "fr")).strip().lower()
+    lang = str(raw.get("ui_language", _UNSTORED_LANGUAGE["ui_language"])).strip().lower()
     if lang not in SUPPORTED_LOCALES:
         raise ConfigValidationError(f"Unsupported ui_language: {lang!r}")
     timeout_raw = raw.get("cli_timeout_seconds", DEFAULT_CLI_TIMEOUT_SECONDS)
@@ -835,11 +859,12 @@ def read_companion_profile(path: Path | None = None) -> CompanionProfileSnapshot
             present=False,
             content_hash=HASH_ABSENT,
             valid=True,
-            profile=CompanionProfile(),
+            profile=CompanionProfile(ui_language=_UNSTORED_LANGUAGE["ui_language"]),
             errors=[],
         )
     raw_bytes = target.read_bytes()
     content_hash = _sha256_prefixed(raw_bytes)
+    decoded: object = None
     try:
         decoded = json.loads(raw_bytes.decode("utf-8"))
         if not isinstance(decoded, dict):
@@ -861,7 +886,7 @@ def read_companion_profile(path: Path | None = None) -> CompanionProfileSnapshot
             present=True,
             content_hash=content_hash,
             valid=False,
-            profile=CompanionProfile(),
+            profile=CompanionProfile(ui_language=_readable_language(decoded)),
             errors=[str(exc)],
         )
 

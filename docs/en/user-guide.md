@@ -407,6 +407,21 @@ A few things stay English on purpose, so a French session can still show some En
 
 MCP messages are always English. The Companion has its own language setting.
 
+## Language of the Companion
+
+Choose it in the **Language** list of the panel: the choice is stored and always wins, in
+read-only mode too. While the Companion profile names no language, the panel takes the first
+of these, and English when none says French:
+
+1. `DATACRON_LANG`, when it is set;
+2. the language of the Windows installer, when the panel is opened from its shortcut or its
+   last page;
+3. the language of the system: the Windows display language, or `LC_ALL`, `LC_MESSAGES` or
+   `LANG` elsewhere.
+
+Opening the panel writes nothing for this. When the profile is saved, at the launch that
+records your vault for example, it keeps the language shown.
+
 ## Going further
 
 - [Installation and configuration guide](setup.md)
