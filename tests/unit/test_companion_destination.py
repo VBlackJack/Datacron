@@ -33,6 +33,7 @@ import pytest
 
 from datacron import doctor
 from datacron.backup import BackupError, destinations, runner
+from datacron.backup.archive import write_archive
 from datacron.backup.settings import (
     ArchiveRecord,
     BackupProfile,
@@ -275,7 +276,9 @@ def test_the_save_stores_what_the_command_stores(
     saved = _save(panel, _answered(panel, folder, uploads=False))
 
     assert saved["status"] == "saved"
-    assert _without_times(_profile()) == _without_times(by_command)
+    # The panel adds one thing: the reminder of a first choice, said in its review.
+    assert (by_command.reminder_days, _profile().reminder_days) == (None, 30)
+    assert _without_times(replace(_profile(), reminder_days=None)) == _without_times(by_command)
     assert _back_up(panel)["status"] == "done"
 
 
@@ -1032,7 +1035,7 @@ def test_a_look_still_running_gives_nothing_of_what_was_recorded_before(
     _configure(vaults, disk)
     _back_up(panel)
     released = threading.Event()
-    real = backups.require_marked
+    real = destinations.require_marked
 
     def stuck_mark(folder: Path, identifier: str) -> None:
         released.wait(_SECONDS)
@@ -1270,7 +1273,7 @@ def test_a_record_carries_the_mark_of_the_folder_the_run_wrote_in(
 ) -> None:
     _configure(vaults, tmp_path / "disk")
     written = _profile().destination_id
-    real = runner.write_archive
+    real = write_archive
 
     def configured_meanwhile(*args: Any, **kwargs: Any) -> Any:
         manifest = real(*args, **kwargs)

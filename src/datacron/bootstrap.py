@@ -56,6 +56,7 @@ from datacron.core.paths import (
     sidecar_dir,
     sidecar_index_dir,
     sidecar_vault_config,
+    strip_extended_length_prefix,
 )
 from datacron.core.query_expansion import query_expansion_seed
 from datacron.core.scope import assert_path_chain_without_links
@@ -179,7 +180,10 @@ def initialize_vault(
     assert_path_chain_without_links(config_path, anchor=sidecar_host, allow_missing=True)
     config_existed = config_path.exists()
     if config_existed and not force:
-        _LOGGER.info("VAULT.yaml already present at %s; keeping existing config", config_path)
+        _LOGGER.info(
+            "VAULT.yaml already present at %s; keeping existing config",
+            strip_extended_length_prefix(config_path),
+        )
         return BootstrapResult(
             vault_path=resolved,
             sidecar_path=sidecar,

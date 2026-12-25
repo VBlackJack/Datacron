@@ -160,7 +160,7 @@ async def rebuild_index_atomic(
     """Build a complete temp index, validate it, then atomically replace live DB."""
     root, db_path = _prepare_rebuild_roots(vault_root, settings)
     previous_generation = await _read_generation(db_path)
-    temp_path = db_path.with_name(f".{db_path.name}.{uuid4().hex}.rebuild")
+    temp_path = _temporary_db_path(db_path)
     temp_store = SQLiteFTS5Store(
         term_map=vault_config.query_expansion, archive_tags=vault_config.archive_tags
     )
@@ -397,6 +397,15 @@ def _sqlite_sidecars(db_path: Path) -> tuple[Path, ...]:
         db_path.with_name(f"{db_path.name}-shm"),
         db_path.with_name(f"{db_path.name}-journal"),
     )
+
+
+def _temporary_db_path(db_path: Path) -> Path:
+    return db_path.with_name(f".{db_path.name}.{uuid4().hex}.rebuild")
+
+
+def longest_rebuild_path(db_path: Path) -> Path:
+    """Return the longest path a rebuild of ``db_path`` has SQLite open."""
+    return max(_sqlite_sidecars(_temporary_db_path(db_path)), key=lambda path: len(path.name))
 
 
 def _cleanup_sqlite_family(db_path: Path) -> None:

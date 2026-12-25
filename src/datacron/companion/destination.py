@@ -38,7 +38,9 @@ from typing import Any, Final
 from datacron.backup import BackupError, printable
 from datacron.backup.configure import (
     Choice,
+    carried_names,
     count_secrets,
+    former_look,
     histories_accepted,
     holds_git_history,
     holds_its_archives,
@@ -75,14 +77,18 @@ from datacron.backup.layout import VaultSources, discover_sources
 from datacron.backup.rotation import DAILY_KEPT, WEEKLY_KEPT
 from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL
 from datacron.backup.settings import (
-    ArchiveRecord,
+    DEFAULT_REMINDER_DAYS,
+    REMINDER_DAYS,
     BackupProfile,
     backup_config_path,
     hold_run_lock,
     local_backups_dir,
     profile_key,
     read_profiles,
+    update_profile,
 )
+from datacron.backup.status import DAILY_LATE_DAYS
+from datacron.backup_health import find_profile
 
 # The two modules import each other, as with the archives: taken as a module.
 from datacron.companion import api, backups
@@ -97,6 +103,7 @@ __all__ = [
     "check_backup_destination",
     "list_backup_destinations",
     "save_backup_destination",
+    "save_backup_reminder",
 ]
 
 # An example of a full path, for the field where a folder is typed.
@@ -105,6 +112,10 @@ _EXAMPLE_PARENT_OTHER: Final[str] = "/media/backup/"
 _DESTINATION_FIELD: Final[str] = "destination"
 _UPLOADS_FIELD: Final[str] = "uploads"
 _ACCEPT_FIELD: Final[str] = "accept"
+_DAYS_FIELD: Final[str] = "days"
+_SHOWN_FIELD: Final[str] = "vault"
+# The lines of the list of the card: never, or one of the offered numbers of days.
+_REMINDER_CHOICES: Final[frozenset[int]] = frozenset({0, DAILY_LATE_DAYS, *REMINDER_DAYS})
 # Refusals of the backup package: their code, their status and the field to correct.
 _BACKUP_REFUSALS: Final[Mapping[str, tuple[str, HTTPStatus, str | None]]] = {
     "backup.error.inside_vault": ("inside_vault", HTTPStatus.BAD_REQUEST, _DESTINATION_FIELD),
@@ -317,92 +328,12 @@ def _example() -> str:
     return _EXAMPLE_PARENTS.get(_platform(), _EXAMPLE_PARENT_OTHER) + BACKUPS_SUBFOLDER
 
 
-def _of_marked_disk(held: BackupProfile, marker: str | None) -> list[ArchiveRecord]:
-    """Return the archives written in the folder that carries ``marker``, wherever recorded.
-
-    One without a mark is of the folder in use, when it is recorded there.
-    """
-    if marker is None:
-        return []
-    return [
-        record
-        for record in held.archives
-        if record.kind == KIND_DESTINATION
-        and (
-            record.destination_id == marker
-            or (
-                record.destination_id == ""
-                and record.directory == held.destination
-                and marker == held.destination_id
-            )
-        )
-    ]
-
-
-def _look_back(
-    folder: Path,
-    directories: tuple[str, ...],
-    marker: str | None,
-    unmarked: tuple[tuple[str, str], ...],
-) -> tuple[frozenset[str], frozenset[str]]:
-    """Look at the folders where archives of ``folder`` are recorded.
-
-    Return those of ``directories`` that carry ``marker`` while ``folder`` carries it
-    too, and the names of ``unmarked``, directory and name, that are not where recorded.
-    """
-    answering: set[str] = set()
-    for directory in directories:
-        try:
-            # The same folder by another spelling is no copy.
-            if marker_of(Path(directory)) == marker and not os.path.samefile(directory, folder):
-                answering.add(directory)
-        except (OSError, ValueError):  # not there, or a locked volume
-            continue
-    unheld: set[str] = set()
-    for directory, name in unmarked:
-        try:
-            held = (Path(directory) / name).is_file()
-        except (OSError, ValueError):
-            held = False
-        if not held:
-            unheld.add(name)
-    return frozenset(answering), frozenset(unheld)
-
-
 def _with_copies(held: BackupProfile | None, spot: _Spot) -> _Spot:
-    """Look for the former folders that the chosen one is only a copy of.
-
-    The same look asks for the archives without a mark that are found in the chosen
-    folder: those their recorded folder does not hold came with the disk.
-    """
+    """Add what a look at the former folders of the chosen one finds."""
     if held is None:
         return spot
-    folder = str(spot.folder)
-    former = {record.directory for record in _of_marked_disk(held, spot.marker)}
-    if spot.marker is not None and spot.marker == held.destination_id:
-        former.add(held.destination)
-    former.discard(folder)
-    unmarked = tuple(
-        sorted(
-            (record.directory, record.name)
-            for record in held.archives
-            if record.kind == KIND_DESTINATION
-            and record.destination_id == ""
-            and record.directory != folder
-            and spot.found.get(record.name) == record.size
-        )
-    )
-    if not former and not unmarked:
-        return spot
-    directories = tuple(sorted(former))
-    looked = bounded_look(
-        ("former", folder, spot.marker or "", *directories, *(x for row in unmarked for x in row)),
-        partial(_look_back, spot.folder, directories, spot.marker, unmarked),
-        seconds=ASKED_LOOK_SECONDS,
-    )
-    if looked is None:
-        return spot
-    return replace(spot, copied=looked[0], unheld=looked[1])
+    copied, unheld = former_look(held, spot.folder, spot.marker, spot.found)
+    return replace(spot, copied=copied, unheld=unheld)
 
 
 def _is_other_disk(held: BackupProfile, spot: _Spot) -> bool:
@@ -554,16 +485,10 @@ def _moved(chosen: _Chosen) -> bool:
 
 def _carried(chosen: _Chosen) -> frozenset[str]:
     """Name the archives of the disk of the chosen folder that are found in it."""
-    held = chosen.held
+    held, spot = chosen.held, chosen.spot
     if held is None:
         return frozenset()
-    spot = chosen.spot
-    unmarked = [record for record in held.archives if record.name in spot.unheld]
-    return frozenset(
-        record.name
-        for record in (*_of_marked_disk(held, spot.marker), *unmarked)
-        if record.directory not in spot.copied and spot.found.get(record.name) == record.size
-    )
+    return carried_names(held, spot.marker, spot.found, spot.copied, spot.unheld)
 
 
 def _left_in_former(chosen: _Chosen) -> dict[str, Any] | None:
@@ -658,6 +583,8 @@ def _review(chosen: _Chosen) -> dict[str, Any]:
         "left_behind": _left_in_former(chosen),
         "other_disk": _not_in_this_disk(chosen),
         "local_stay": _local_stay(chosen),
+        # Only a vault that had no backup takes a reminder with its first folder.
+        "reminder": DEFAULT_REMINDER_DAYS if chosen.held is None else None,
         "replaced": _replaced_names(chosen),
         "settings_hash": chosen.read_hash,
         "review": chosen.review,
@@ -708,6 +635,7 @@ def _store(chosen: _Chosen, locale: str) -> None:
                     destination_id=marker,
                     include_documents=chosen.sources.include_documents,
                     git_acknowledged=histories,
+                    reminder_days=DEFAULT_REMINDER_DAYS if held is None else held.reminder_days,
                 )
                 store_choice(
                     chosen.key,
@@ -801,6 +729,47 @@ async def save_backup_destination(
     except OSError as exc:
         strip_prefix_from_error(exc)  # its files are named as the person knows them
         raise
+
+
+def _store_reminder(memory_base: Path, days: int | None, locale: str) -> None:
+    """Change this one field of the stored backup, under the lock of the settings."""
+    gone = _refusal("reminder_gone", locale, status=HTTPStatus.CONFLICT)
+    found = find_profile(memory_base)
+    if found is None:
+        raise gone
+
+    def change(current: BackupProfile | None) -> BackupProfile:
+        if current is None:
+            raise gone
+        current.reminder_days = days
+        return current
+
+    update_profile(found[0], change)
+
+
+async def save_backup_reminder(
+    payload: Mapping[str, Any],
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Store after how long without a complete backup the person is reminded.
+
+    The request names the vault its card shows: a window left on another one changes
+    nothing.
+    """
+    vault_root, memory_root, locale = _for_change(profile_path)
+    days = payload.get(_DAYS_FIELD)
+    offered = days is None or (type(days) is int and days in _REMINDER_CHOICES)
+    if _DAYS_FIELD not in payload or not offered:
+        raise _refusal("reminder_invalid", locale)
+    memory_base = memory_root or vault_root
+    if payload.get(_SHOWN_FIELD) != api.shown_vault(memory_base):
+        raise _refusal("reminder_other_vault", locale, status=HTTPStatus.CONFLICT)
+    try:
+        await asyncio.to_thread(_store_reminder, memory_base, days, locale)
+    except BackupError as exc:
+        raise _backup_refusal(exc, locale) from exc
+    return {"status": "saved"}
 
 
 def _label_of(kind: str, folder: Path, locale: str) -> str:

@@ -137,6 +137,12 @@ raccourci reste au format 1, qu'ils lisent.
 toujours. Pour en ouvrir une que Windows refuse, utilise Datacron, 7-Zip ou WinRAR, jamais la
 commande `tar` de Windows. La sauvegarde suivante porte les noms courts.
 
+Cela vaut pour le nom complet dans l'archive, pas pour un seul nom de fichier ou de dossier. Un nom
+de fichier ou de dossier de plus de 255 octets en UTF-8 (environ 85 caractères japonais ou 127
+lettres accentuées) est un nom que d'autres systèmes ne peuvent pas contenir : le fichier est
+**laissé hors** de l'archive, qui est signalée incomplète. Raccourcis le nom pour qu'il soit
+sauvegardé.
+
 ### Les chemins longs sous Windows
 
 Un Windows laissé à ses réglages par défaut refuse un chemin complet d'environ 260 caractères ou
@@ -149,13 +155,14 @@ Après une restauration, **les fichiers sont là, mais certains programmes ne pe
 tant que les chemins longs ne sont pas autorisés. Sans les chemins longs :
 
 - l'index de Datacron laisse de côté les notes dont le chemin complet est trop long, et il n'est pas
-  construit du tout quand le dossier restauré est lui-même aussi long ;
+  construit du tout quand le chemin du dossier restauré qui porte l'index atteint environ 180
+  caractères ou plus, car le fichier d'index et son nom temporaire ont besoin du reste ;
 - Datacron ne peut pas y écrire une note ;
 - git a besoin de `core.longpaths`, réglé sur `true`, pour lire les fichiers longs d'un dépôt
   restauré, et il peut encore échouer à entrer dans un dossier trop long.
 
 `import` dit alors combien de fichiers restaurés sont dans ce cas (`over_path_limit` avec
-`--json`).
+`--json`), et `import --dry-run` combien le seraient.
 
 Pour l'éviter, restaure dans un dossier court comme `C:\Coffre`. Sinon autorise les chemins longs,
 redémarre, et lance `datacron reindex`.
@@ -266,6 +273,9 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
    Sous Windows, `import` refuse une cible dont un nom de dossier finit par une espace ou un point,
    que ce dossier existe ou non : les autres programmes le retireraient et ouvriraient le dossier
    voisin.
+
+   Un import interrompu net (coupure de courant, fenêtre fermée) peut laisser un dossier nommé
+   `.dc-import-...` à côté de la cible : tu peux le supprimer.
 
 5. Fais pointer tes clients sur les dossiers restaurés.
    - **Installé avec l'installeur Windows :** relance l'installeur.
@@ -427,6 +437,16 @@ launchd à installer et ne modifie rien. `--remove` supprime la tâche Windows. 
 passage qui dure plus de deux heures, sans qu'aucune erreur soit enregistrée : `backup list` montre
 alors seulement **EN RETARD**. Fais le premier passage d'un gros vault à la main.
 
+Une fois la tâche enregistrée, ou la ligne affichée, `schedule` oublie le rappel choisi dans le
+Companion, pour tous les vaults : une sauvegarde est de nouveau en retard après deux fois
+l'intervalle, pour qu'un passage quotidien qui s'arrête se voie. Tu peux à nouveau choisir un rappel
+sur la carte.
+
+Seul `schedule` fait cela. Quand la tâche passe déjà chaque jour et que tu choisis ensuite le premier
+dossier d'un autre vault dans le Companion, ce vault reçoit les 30 jours d'un premier choix : une
+tâche qui s'arrête ne se voit donc pour lui qu'après 30 jours. Prends **2 jours** sur sa carte pour le
+voir après deux.
+
 Si ton poste est administré et que la tâche ne peut pas être enregistrée, tes réglages sont
 conservés et la commande à lancer autrement est affichée. Une politique d'entreprise qui restreint
 `allowed_write_roots` refuse une destination située ailleurs : un administrateur doit l'ajouter.
@@ -443,7 +463,8 @@ datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 ```
 
 `list` montre, par vault, la dernière sauvegarde complète, le dernier succès, la dernière erreur,
-et **EN RETARD** quand aucune sauvegarde complète n'a eu lieu depuis deux intervalles. Il cherche
+et **EN RETARD** quand aucune sauvegarde complète n'a eu lieu depuis deux intervalles, ou depuis le
+délai du rappel choisi dans le Companion. Il cherche
 aussi la dernière archive complète : il dit quand elle est absente ou a échoué à son contrôle, et ce
 qui reste, ou que la destination n'est pas branchée ou n'est pas le dossier préparé. Une copie
 complète plus récente présente sur cet ordinateur est nommée en premier. La date seule n'est que
@@ -505,8 +526,20 @@ d'un bouton pour réessayer. Choisir un dossier ne supprime aucune archive.
 donne pas d'alarme : elle dit de brancher le disque, de le déverrouiller si besoin, puis de
 sauvegarder. **Sauvegarder maintenant** ne démarre pas quand le disque ou le partage ne peut pas
 être atteint, et n'enregistre aucun échec. Après une sauvegarde sur un autre disque, la carte dit
-que tu peux l'éjecter. Le signalement d'une sauvegarde en retard suit toujours l'intervalle des
-réglages.
+que tu peux l'éjecter.
+
+**Le rappel.** La liste **Me rappeler quand la dernière sauvegarde a plus de**, sur la carte
+**Sauvegarde**, propose 7, 30 ou 90 jours sans sauvegarde complète, ou **Ne jamais me le
+rappeler**. Le choix est enregistré dès que tu prends une ligne. Avec l'intervalle par défaut, la liste propose aussi **2 jours**, le délai
+d'un passage quotidien, et affiche **Aucun délai choisi** tant que rien n'est enregistré. Le premier dossier que tu choisis
+dans le Companion règle 30 jours, et la revue le dit. La carte affiche alors **Il est temps de
+sauvegarder.** Le rappel s'affiche quand tu ouvres le Companion, dans Diagnostics et dans
+`datacron backup list`, et un assistant IA connecté à ce vault peut t'en parler. Rien ne s'ouvre
+tout seul : ni fenêtre, ni message. Sans choix dans cette liste, et avant
+la première sauvegarde réussie, une sauvegarde est en retard après deux fois l'intervalle des
+réglages, deux jours par défaut, ce qui convient à un passage quotidien. Quand toutes les sauvegardes
+faites jusque-là sont incomplètes, le délai choisi compte depuis la dernière qui a réussi. Quand tu as réglé ton propre intervalle, la liste montre le
+délai qu'il donne.
 
 **Un autre disque à la même place** est traité comme un autre dossier : la revue dit que les archives
 inscrites n'y sont pas, et elles restent inscrites pour le disque qui les porte. Un dossier que le
@@ -612,10 +645,9 @@ fonctionne déjà. Ne formate qu'un disque neuf ou vide, et vérifie avant son n
   `.datacron-backup-destination`. Disque débranché, ou autre disque sous cette lettre : le passage
   échoue et n'y écrit rien.
 - Windows peut donner au disque une autre lettre. Le passage échoue alors : redonne au disque son
-  ancienne lettre, ou relance `configure --destination` avec le nouveau chemin. Les archives
-  enregistrées sous l'ancien chemin ne sont plus purgées. Choisir le nouveau chemin sur la carte
-  **Sauvegarde** du Companion inscrit au contraire sous ce chemin les archives qui s'y trouvent, et
-  elles sont purgées comme avant.
+  ancienne lettre, ou relance `configure --destination` avec le nouveau chemin, ou choisis le
+  nouveau chemin sur la carte **Sauvegarde** du Companion. Les archives trouvées dans ce dossier
+  sont alors inscrites sous le nouveau chemin et purgées comme avant.
 - Les archives ne sont pas chiffrées : chiffre le disque lui-même, avec BitLocker ou un autre
   chiffrement de disque. Garde la clé de récupération ailleurs que sur cet ordinateur.
 

@@ -136,6 +136,7 @@ __all__ = [
     "publish_file",
     "publish_partial",
     "read_manifest",
+    "refused_for_length_alone",
     "remove_partial_copies",
     "repositories_in",
     "shortened_list",
@@ -473,19 +474,33 @@ class Snapshot:
         )
 
 
+def _is_foreign_part(part: str) -> bool:
+    """Whether Windows cannot hold this file or folder name, its length apart."""
+    stem = part.split(".", 1)[0].rstrip(" ").casefold()
+    return (
+        not part
+        or part in {".", ".."}
+        or part.endswith((".", " "))
+        or stem in _WINDOWS_RESERVED_NAMES
+        or any(char in _WINDOWS_FORBIDDEN_CHARS for char in part)
+        or any(unicodedata.category(char) in {"Cc", "Cs"} for char in part)
+    )
+
+
+def _is_over_long_part(part: str) -> bool:
+    return len(part.encode("utf-8", "surrogatepass")) > _MAX_NAME_PART_BYTES
+
+
+def refused_for_length_alone(path: str) -> bool:
+    """Whether a shorter name would be enough for ``validate_entry_path`` to accept it."""
+    parts = path.split("/")
+    return any(map(_is_over_long_part, parts)) and not any(map(_is_foreign_part, parts))
+
+
 def validate_entry_path(path: str) -> None:
-    """Refuse a relative path that could escape a target or not exist on Windows."""
+    """Refuse a relative path that could escape a target or not exist on every system."""
     for part in path.split("/"):
-        stem = part.split(".", 1)[0].rstrip(" ").casefold()
-        if (
-            not part
-            or part in {".", ".."}
-            or part.endswith((".", " "))
-            or stem in _WINDOWS_RESERVED_NAMES
-            or any(char in _WINDOWS_FORBIDDEN_CHARS for char in part)
-            or any(unicodedata.category(char) in {"Cc", "Cs"} for char in part)
-            or len(part.encode("utf-8", "surrogatepass")) > _MAX_NAME_PART_BYTES
-        ):
+        if _is_foreign_part(part) or _is_over_long_part(part):
             raise BackupError("backup.error.unsafe_name", path=ascii(path)[1:-1])
 
 
@@ -1085,6 +1100,15 @@ def _link_on_the_way(
     return (relative if is_link_stat(status) else None), status
 
 
+def _is_there(path: Path) -> bool:
+    """Whether the disk holds something under this name; a name it cannot hold is not there."""
+    try:
+        os.lstat(openable_path(path))
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _copy_named(
     sources: VaultSources,
     stager: _Stager,
@@ -1109,13 +1133,16 @@ def _copy_named(
         role, root = _place(sources, name)
         if role in lost or is_listed_under_locks(role, name):
             continue
+        target = root / name
+        taken = any(target.is_relative_to(folder) for folder in covered)
         try:
             validate_entry_path(name)
         except BackupError:
-            stager.report(role, name, REASON_UNSAFE_NAME)
+            # A note renamed or deleted since it was written is nothing to report.
+            if taken and _is_there(target):
+                stager.report(role, name, REASON_UNSAFE_NAME)
             continue
-        target = root / name
-        if any(target.is_relative_to(folder) for folder in covered):
+        if taken:
             same = spelled.get((role, os.path.normcase(name)), [])
             _copy_one_named(stager, snapshot, listed, (role, name), root, same, plain)
 

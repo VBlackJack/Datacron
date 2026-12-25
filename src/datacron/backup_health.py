@@ -33,6 +33,7 @@ from datacron.backup.status import (
     BackupStatus,
     backup_status,
     profiles_of_documents,
+    reminder_chosen,
     status_of,
 )
 from datacron.i18n import t
@@ -67,6 +68,8 @@ class BackupHealth:
     status: BackupStatus | None = None
     # Entries missing from the newest archive; meaningful when ``state`` is incomplete.
     problems: int = 0
+    # Whether the person chose the delay after which this late backup is late.
+    chosen: bool = False
 
     @property
     def needs_attention(self) -> bool:
@@ -194,6 +197,8 @@ def read_backup_health(memory_base: Path, documents: Path | None = None) -> Back
             return BackupHealth("none")
         state = _state(status)
         problems = _newest_problems(memory_base) if state == "incomplete" else 0
+        found = find_profile(memory_base) if status.late else None
     except _UNREADABLE:
         return BackupHealth("unreadable")
-    return BackupHealth(state, status, problems)
+    chosen = found is not None and reminder_chosen(found[1])
+    return BackupHealth(state, status, problems, chosen)
