@@ -56,6 +56,7 @@ from datacron.cli_help import (
 from datacron.cli_library import app as library_app
 from datacron.cli_locale import ENV_CLI_LANG, cli_locale, resolve_cli_locale
 from datacron.cli_locale import ct as t
+from datacron.companion.restore import note_files
 from datacron.core.config import (
     DEFAULT_DURABILITY_MODE,
     LOG_FILENAME_PATTERN,
@@ -4440,8 +4441,6 @@ def _leaves_notes_for_none(
     The installer remembers the folder it prepared on the first day: notes brought back by
     the panel since are elsewhere, and an update must not move the panel off them.
     """
-    from datacron.companion.restore import note_files  # noqa: PLC0415
-
     memory = Path(stored[1]).expanduser() if stored[1] else None
     if note_files(Path(stored[0]).expanduser(), memory) is not True:
         return False
