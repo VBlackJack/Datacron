@@ -45,7 +45,7 @@ from typing import IO, Any, Final, Protocol, cast
 from uuid import uuid4
 
 from datacron import __version__
-from datacron.backup import BackupError, powershell_quoted, printable
+from datacron.backup import BackupError, printable
 from datacron.backup.archive import (
     MAX_ENTRY_NAME_BYTES,
     SHORTENED_LIST_NAME,
@@ -126,8 +126,9 @@ _PARTIAL_SUFFIX: Final[str] = ".partial"
 _GONE_LOOK_SECONDS: Final[float] = 3.0
 _LANGUAGES: Final[tuple[str, ...]] = ("fr", "en")
 _SEPARATOR: Final[str] = "=" * 70
-_NOTES_FOLDER: Final[str] = "C:\\Datacron\\notes"
-_MEMORY_FOLDER: Final[str] = "C:\\Datacron\\memory"
+# The new folders of the command for macOS and Linux, where the shell expands ``~``.
+_NOTES_FOLDER: Final[str] = "~/Datacron/notes"
+_MEMORY_FOLDER: Final[str] = "~/Datacron/memory"
 # How many of the names that are not in the copy the text on the disk gives.
 _MISSING_NAMED: Final[int] = 20
 # The duration said before the start: reading this computer, writing the disk, reading it.
@@ -726,37 +727,27 @@ def readme(
                 version=__version__,
                 address=_RELEASES_ADDRESS,
             )
-            drive = result.folder.drive or "E:"
-            copied = f"{drive}\\{result.folder.name}\\{result.archive}"
-            command = [
-                "datacron import",
-                powershell_quoted(copied),
-                "--vault",
-                powershell_quoted(_NOTES_FOLDER),
-            ]
-            if dual:
-                command += ["--memory-vault", powershell_quoted(_MEMORY_FOLDER)]
             lines += [
                 "",
                 say("readme_install_title"),
                 "",
                 say("readme_already"),
                 installer,
-                say("readme_no_assistant"),
-                say("readme_command", drive=drive),
+                say("readme_finish"),
+                say("readme_get"),
+                say("readme_put"),
+                say("readme_use"),
                 "",
-                f"    {' '.join(command)}",
-                "",
-                say("readme_update"),
-                say(
-                    "readme_show_two" if dual else "readme_show",
-                    notes=_NOTES_FOLDER,
-                    memory=_MEMORY_FOLDER,
-                ),
+                say("readme_older"),
                 "",
                 say("readme_nothing_lost"),
             ]
         lines += ["", say("readme_other_system")]
+        if not result.plain:
+            command = f"datacron import {result.archive} --vault {_NOTES_FOLDER}"
+            if dual:
+                command += f" --memory-vault {_MEMORY_FOLDER}"
+            lines += [say("readme_other_command"), "", f"    {command}"]
         texts.append("\n".join(lines))
     text = f"\n\n{_SEPARATOR}\n\n".join(texts) + "\n"
     return "\r\n".join(text.split("\n")).encode("utf-8-sig")
