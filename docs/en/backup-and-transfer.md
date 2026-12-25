@@ -37,6 +37,8 @@ every file it can read.
 
 A file whose name the usual archive cannot take (a very long name, or `?` or `:` in it) is not left
 out: it goes into `Datacron-files.zip`, beside the copy, under a name every computer can write.
+When the disk has no room for it, or if you choose to leave these files out, the page and the text
+on the disk name them as not copied.
 
 On macOS and Linux, a disk is chosen for you only when the system says that it can be removed; when
 the system says nothing, a disk mounted under `/media` or `/run/media` counts too. The others say

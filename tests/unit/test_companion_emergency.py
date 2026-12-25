@@ -16,22 +16,32 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from datacron.backup import BackupError, destinations
 from datacron.backup import emergency as copying
-from datacron.backup.settings import backup_config_path, hold_run_lock, profile_key
-from datacron.companion import api, destination, server
+from datacron.backup.settings import (
+    ArchiveRecord,
+    BackupProfile,
+    backup_config_path,
+    hold_run_lock,
+    profile_key,
+    read_profiles,
+    update_profile,
+)
+from datacron.companion import api, backups, destination, server
 from datacron.companion import emergency as panel_emergency
 from datacron.companion.folders import CompanionRefusalError
 from datacron.core.config import reset_settings_cache
 from datacron.core.durability import ReadOnlyModeError
+from datacron.core.paths import extended_length_path
 from datacron.i18n import t
 
 from .backup_vaults import Vaults, make_vaults
@@ -409,6 +419,55 @@ def test_a_measure_that_fails_blocks_nothing(
     assert copy_to(panel, stick)["status"] == "done"
 
 
+def _regular_backup(vaults: Vaults, panel: Path, stick: Path, *extra: str) -> ArchiveRecord:
+    """Run one regular backup on the disk; return the record of its archive."""
+    _configure(vaults, stick / "Datacron Backups", *extra)
+    asyncio.run(api.run_companion_backup({}, profile_path=panel))
+    (profile,) = read_profiles()[0].values()
+    (record,) = profile.archives
+    return record
+
+
+def test_a_backup_whose_check_failed_is_not_offered(
+    vaults: Vaults, panel: Path, stick: Path, disks: Disks
+) -> None:
+    _regular_backup(vaults, panel, stick, "--include-docs")
+    (key,) = read_profiles()[0]
+
+    def fail(profile: BackupProfile | None) -> BackupProfile:
+        assert profile is not None
+        for record in profile.archives:
+            record.verified = False
+        return profile
+
+    update_profile(key, fail)
+
+    assert _measure(panel)["disks"][0]["usual"] is None
+
+
+def test_a_backup_this_panel_found_bad_is_not_offered(
+    vaults: Vaults,
+    panel: Path,
+    stick: Path,
+    disks: Disks,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record = _regular_backup(vaults, panel, stick, "--include-docs")
+    monkeypatch.setattr(backups, "_FAILED", {record.path})
+
+    assert _measure(panel)["disks"][0]["usual"] is None
+
+
+def test_a_backup_without_the_notes_is_not_offered_once_the_settings_take_them(
+    vaults: Vaults, panel: Path, stick: Path, disks: Disks
+) -> None:
+    record = _regular_backup(vaults, panel, stick)
+    assert record.complete
+    _configure(vaults, stick / "Datacron Backups", "--include-docs")
+
+    assert _measure(panel)["disks"][0]["usual"] is None
+
+
 @pytest.mark.parametrize(("limit", "opens"), [(259, True), (20, False)])
 def test_a_regular_backup_already_on_the_disk_is_said_with_its_age(
     vaults: Vaults,
@@ -431,6 +490,59 @@ def test_a_regular_backup_already_on_the_disk_is_said_with_its_age(
 
 
 # The job
+
+
+def test_a_cancel_too_late_for_the_copy_does_not_stop_the_files_beside_it(
+    vaults: Vaults,
+    panel: Path,
+    stick: Path,
+    disks: Disks,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name = "\u00e9" * 130 + ".md" if sys.platform == "win32" else "Pourquoi ?.md"
+    (vaults.vault / name).write_text("why\n", encoding="utf-8")
+    answers: list[dict[str, Any]] = []
+    real = panel_emergency._Job.sealed
+
+    def sealed(job: Any) -> None:
+        answers.append(call(panel_emergency.cancel_emergency_copy, panel))
+        real(job)
+        answers.append(call(panel_emergency.get_emergency_progress, panel))
+
+    monkeypatch.setattr(panel_emergency._Job, "sealed", sealed)
+    try:
+        done = copy_to(panel, stick)
+        folder = only_folder(stick)
+
+        assert [row["stopping"] for row in answers] == [True, False]
+        assert (done["status"], done["aside"], done["aside_stopped"]) == ("done", 1, False)
+        assert (folder / copying.PLAIN_NAME).is_file()
+    finally:
+        os.unlink(extended_length_path(vaults.vault / name))
+
+
+def test_a_cancel_that_races_the_seal_leaves_nothing_to_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job = panel_emergency._Job(cast("Any", None))
+    monkeypatch.setattr(panel_emergency, "_SLOT", panel_emergency._Slot(job=job))
+    monkeypatch.setattr(job, "answer", lambda _locale: {})
+    sealer = threading.Thread(target=job.sealed)
+    real_set = job.stop.set
+
+    def late_set() -> None:
+        # The copy gets its final name between the decision and the event.
+        sealer.start()
+        sealer.join(0.5)
+        real_set()
+
+    monkeypatch.setattr(job.stop, "set", late_set)
+
+    call(panel_emergency.cancel_emergency_copy, Path("no-profile.yaml"))
+    sealer.join(JOB_SECONDS)
+
+    assert job.final
+    assert not job.stop.is_set()
 
 
 def test_a_copy_is_done_and_changes_nothing_of_the_regular_backup(
