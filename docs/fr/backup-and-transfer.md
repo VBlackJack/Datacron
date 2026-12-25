@@ -40,10 +40,10 @@ Un fichier dont l'archive habituelle ne peut pas prendre le nom (un nom très lo
 ou `:`) n'est pas laissé de côté : il va dans `Datacron-files.zip`, à côté de la copie, sous un nom
 que tous les ordinateurs savent écrire.
 
-Sous macOS et Linux, seul un disque que le système dit amovible, ou que le bureau Linux a monté
-tout seul sous `/media` ou `/run/media`, est choisi pour toi. Les autres indiquent qu'ils sont
-peut-être à l'intérieur de cet ordinateur. La copie est relue après l'écriture, mais pas sur le
-disque lui-même.
+Sous macOS et Linux, un disque n'est choisi pour toi que si le système dit qu'il est amovible ;
+quand le système ne dit rien, un disque monté sous `/media` ou `/run/media` compte aussi. Les
+autres indiquent qu'ils sont peut-être à l'intérieur de cet ordinateur. La copie est relue après
+l'écriture, mais pas sur le disque lui-même.
 
 **Pour retrouver les notes dans Datacron**, le panneau n'a pas encore de bouton : utilise la
 commande `datacron import` écrite dans le texte du disque, ou suis

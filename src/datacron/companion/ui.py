@@ -6170,23 +6170,28 @@ function removableDisks() {
   return listedDisks().filter((disk) => disk.removable);
 }
 
-// Said aloud once the search has ended: what was found, or what to do.
+// Whether one of them can receive the copy.
+function removableReceives() {
+  return removableDisks().some((disk) => !disk.refused);
+}
+
+// Said aloud once the search has ended: what was found, or what to do. A disk inside the
+// computer never hides that no removable one can receive.
 function emergencyFound(chosen) {
-  const listed = listedDisks();
-  const usable = listed.filter((disk) => !disk.refused);
+  const removable = removableDisks();
+  if (removable.length && !removableReceives()) {
+    const words = [i18nText("emergency.all_refused")];
+    if (removable.some((disk) => disk.refused === "read_only")) {
+      words.push(i18nText("emergency.switch_hint"));
+    }
+    return words.join(" ");
+  }
+  const usable = listedDisks().filter((disk) => !disk.refused);
   if (chosen) {
     return emergencyText("emergency.chosen_disk",
       { disk: usable.find((disk) => disk.id === chosen).label });
   }
-  if (usable.length) {
-    return emergencyText("emergency.choose_disk", { count: usable.length });
-  }
-  if (!listed.length) return "";
-  const words = [i18nText("emergency.all_refused")];
-  if (listed.some((disk) => disk.refused === "read_only")) {
-    words.push(i18nText("emergency.switch_hint"));
-  }
-  return words.join(" ");
+  return usable.length ? emergencyText("emergency.choose_disk", { count: usable.length }) : "";
 }
 
 // The typed folder is offered only when the backup card below does take one.
@@ -6274,9 +6279,10 @@ function emergencyOutcome(job) {
 
 function emergencyDoneFacts(job) {
   const facts = [];
-  if (job.missing_total && !job.checked) {
-    facts.push(i18nText(job.can_check === false ? "emergency.done_reread"
-      : "emergency.done_unchecked"));
+  // Where the disk cannot be read directly, nothing is said of the reading of an
+  // incomplete copy: it would sound finished.
+  if (job.missing_total && !job.checked && job.can_check !== false) {
+    facts.push(i18nText("emergency.done_unchecked"));
   }
   facts.push(pluralText("emergency.where", job.copied_files,
     { size: archiveSize(job.size), folder: job.folder, disk: job.disk_label }));
@@ -6284,6 +6290,7 @@ function emergencyDoneFacts(job) {
   if (job.aside) {
     facts.push(pluralText("emergency.aside", job.aside, { file: job.aside_file }));
   }
+  if (job.aside_stopped) facts.push(i18nText("emergency.aside_stopped"));
   if (job.unlocked) facts.push(i18nText("emergency.unlocked"));
   if (job.outside.length) {
     facts.push(emergencyText("emergency.outside", { paths: job.outside.join(", ") }));
@@ -6359,9 +6366,12 @@ function renderEmergency() {
   emergencyShow("emergency-read-only", readOnly && !job);
   emergencyShow("emergency-view", shown);
   const looking = choosing && !EMERGENCY.error &&
-    (!EMERGENCY.disks || (look.looking && !removableDisks().length));
-  const none = choosing && !looking && EMERGENCY.disks && !look.blocked &&
-    !removableDisks().length;
+    (!EMERGENCY.disks || (look.looking && !removableReceives()));
+  const searched = choosing && !looking && Boolean(EMERGENCY.disks) && !look.blocked;
+  const none = searched && !removableDisks().length;
+  const refused = searched && !none && !removableReceives();
+  // Disks that are perhaps inside this computer: listed only when they can receive.
+  const inner = listedDisks().some((disk) => !disk.removable);
   const lost = running && EMERGENCY.lost;
   const chosen = choosing && !look.blocked ? chosenDisk() : null;
   // An ended or running copy is introduced by its own first line.
@@ -6397,17 +6407,20 @@ function renderEmergency() {
     facts = lost ? [] : [i18nText("emergency.keep_open")];
   } else if (ended) {
     facts = emergencyEndFacts(job);
-  } else if ((none || looking) && listedDisks().length) {
-    // Only disks that are perhaps inside this computer: said above their rows.
-    facts = [i18nText("emergency.inside_only")];
-    if (chosen) facts.push(...emergencyChoiceFacts());
-  } else if (none) {
-    facts = [i18nText("emergency.none_hint")];
+  } else if (none || ((looking || refused) && inner)) {
+    // No removable disk to take: the stick to plug in first, then what the rows are.
+    facts = none ? [i18nText("emergency.none_hint")] : [];
+    if (inner) facts.push(i18nText("emergency.inside_only"));
+    if (chosen) {
+      facts.push(...emergencyChoiceFacts());
+    } else if (refused && listedDisks().some((disk) => disk.refused === "policy")) {
+      facts.push(i18nText("emergency.policy_help"));
+    }
   } else if (choosing && !looking) {
     facts = emergencyChoiceFacts();
   }
   emergencyLines("emergency-facts", facts);
-  setLine("emergency-typed", none && !look.blocked && typedFolderOffered()
+  setLine("emergency-typed", none && !chosen && typedFolderOffered()
     ? i18nText("emergency.typed_folder") : "");
   const missing = ended && job.status === "done" ? emergencyMissing(job) : [];
   setLine("emergency-missing-title",
@@ -6427,7 +6440,11 @@ function renderEmergency() {
   const stop = document.getElementById("btn-emergency-stop");
   stop.hidden = !(running && !lost && (job.can_stop || job.stopping));
   stop.disabled = running && (job.stopping || EMERGENCY.stopping);
-  stop.textContent = i18nText(stop.disabled ? "emergency.cancelling" : "emergency.cancel");
+  // Beside a finished copy, the button stops only the files that are being added.
+  const beside = running && job.step === "aside";
+  const word = beside ? "emergency.cancel_aside" : "emergency.cancel";
+  const waiting = beside ? "emergency.cancelling_aside" : "emergency.cancelling";
+  stop.textContent = i18nText(stop.disabled ? waiting : word);
   emergencyShow("btn-emergency-retry", ended && job.status !== "done");
   emergencyShow("btn-emergency-folders", choosing &&
     ["profile_damaged", "no_vault", "folders_missing"].includes(look.blocked));

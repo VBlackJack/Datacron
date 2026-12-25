@@ -38,9 +38,10 @@ every file it can read.
 A file whose name the usual archive cannot take (a very long name, or `?` or `:` in it) is not left
 out: it goes into `Datacron-files.zip`, beside the copy, under a name every computer can write.
 
-On macOS and Linux, only a disk that the system calls removable, or that the Linux desktop mounted
-by itself under `/media` or `/run/media`, is chosen for you. The others say that they are perhaps
-inside this computer. The copy is read again after it is written, but not from the disk itself.
+On macOS and Linux, a disk is chosen for you only when the system says that it can be removed; when
+the system says nothing, a disk mounted under `/media` or `/run/media` counts too. The others say
+that they are perhaps inside this computer. The copy is read again after it is written, but not
+from the disk itself.
 
 **To get the notes back in Datacron**, the panel has no button yet: use the `datacron import`
 command written in the text on the disk, or follow [Move to another computer](#move-to-another-computer).
