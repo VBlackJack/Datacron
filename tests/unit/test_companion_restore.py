@@ -489,11 +489,11 @@ def test_a_disk_pulled_out_is_never_read_as_damage(
     there = panel_restore._there
     pulled = threading.Event()
 
-    def read(source: Any, entry: Any, stream: Any) -> bytes:
+    def read(source: Any, entry: Any, stream: Any, *rest: Any) -> bytes:
         if (stream is None) == (passed == "check"):
             pulled.set()
             raise zipfile.BadZipFile("Bad CRC-32 for file 'docs/x'")
-        return real(source, entry, stream)
+        return real(source, entry, stream, *rest)
 
     monkeypatch.setattr(archiving, "_copy_member", read)
     monkeypatch.setattr(panel_restore, "_there", lambda path: not pulled.is_set() and there(path))
