@@ -6632,6 +6632,8 @@ async function followJob(view, options) {
       failures += 1;
       view.error = panelError(err);
     }
+    // A redraw of the card waits for the click of a held button.
+    while (RESTORE.held) await RESTORE.held;
     if (!view.job) break;
     inside = cardHoldsFocus(options.card);
     if (answer && answer.status === "none") {
@@ -6757,6 +6759,9 @@ function openEmergency() {
 
 function wireEmergency() {
   const on = (id, act) => document.getElementById(id).addEventListener("click", act);
+  const card = document.getElementById("emergency-card");
+  card.addEventListener("pointerdown", holdRestore);
+  card.addEventListener("keydown", holdRestore);
   on("btn-emergency-open", openEmergency);
   on("btn-emergency-start", startEmergency);
   on("btn-emergency-stop", stopEmergency);
@@ -6780,11 +6785,13 @@ function wireEmergency() {
 // is an action of the page.
 let RESTORE_POLL_MS = 1000;
 let RESTORE_HOLD_MS = 2000;
+// How long the click is waited for after the release, when none comes (a drag).
+let RESTORE_CLICK_MS = 400;
 // What starts is the row checked. `pick` is the last row picked by hand or started,
 // `answered` the text of the field the list answers, `looking` the one being looked at.
 const RESTORE = {
   open: false, look: null, checked: null, pick: null, answered: null, looking: null,
-  asked: 0, shown: null, named: false, held: null, release: null, seen: false,
+  asked: 0, shown: null, named: false, held: null, release: null, wait: null, seen: false,
   job: null, used: null, skipWaiting: false, targetTouched: false, noTarget: false,
   error: "", starting: false, stopping: false, saving: false, following: false,
   lost: false, busy: false, drawn: "", clicks: true
@@ -7219,18 +7226,31 @@ function renderRestore() {
   showIf("btn-restore-close", shown && !running && !RESTORE.saving);
 }
 
-// A redraw under a held button, finger or Space would take the click away: the answer
-// waits for the release and then for the click, and never for long.
+// A redraw under a held button, finger or Space would take the click away: the answers
+// of both cards wait for the release and then for the click, and never for long.
 function holdRestore(event) {
   if (event && (event.type === "keydown" ? event.key !== " " : event.button > 0)) return;
-  if (RESTORE.held) return;
+  if (RESTORE.held) {
+    // Pressed again before the click came. A repeated key is the same press.
+    if (RESTORE.wait && !(event && event.repeat)) RESTORE.wait(RESTORE_HOLD_MS);
+    return;
+  }
   RESTORE.held = new Promise((resolve) => {
-    const timer = setTimeout(() => RESTORE.release(), RESTORE_HOLD_MS);
+    let timer = null;
     RESTORE.release = () => {
       clearTimeout(timer);
-      RESTORE.held = RESTORE.release = null;
-      setTimeout(resolve, 0);
+      RESTORE.release = RESTORE.wait = null;
+      // The handlers of the click run first.
+      setTimeout(() => {
+        RESTORE.held = null;
+        resolve();
+      }, 0);
     };
+    RESTORE.wait = (delay) => {
+      clearTimeout(timer);
+      timer = setTimeout(RESTORE.release, delay);
+    };
+    RESTORE.wait(RESTORE_HOLD_MS);
   });
 }
 
@@ -7560,7 +7580,9 @@ function wireRestore() {
     renderRestore();
   });
   // Left empty, the proposed folder comes back. A window left is not a field left.
-  target.addEventListener("blur", () => {
+  target.addEventListener("blur", async () => {
+    // The refill moves the card: a press that took the focus gets its click first.
+    while (RESTORE.held) await RESTORE.held;
     if (document.activeElement === target || restoreField("inp-restore-target")) return;
     RESTORE.targetTouched = RESTORE.noTarget = false;
     renderRestore();
@@ -9225,9 +9247,15 @@ window.addEventListener("DOMContentLoaded", () => {
   ["pointerup", "pointercancel", "dragend"].forEach((name) => {
     window.addEventListener(name, (event) => {
       POINTER_HELD = false;
-      if (RESTORE.release && !(event && event.button > 0)) RESTORE.release();
+      if (!RESTORE.release || (event && event.button > 0)) return;
+      // The click follows the release, later with a finger: nothing else brings one.
+      if (name === "pointerup") RESTORE.wait(RESTORE_CLICK_MS);
+      else RESTORE.release();
     }, true);
   });
+  window.addEventListener("click", () => {
+    if (RESTORE.release) RESTORE.release();
+  }, true);
   window.addEventListener("keyup", (event) => {
     if (RESTORE.release && event.key === " ") RESTORE.release();
   }, true);

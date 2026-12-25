@@ -18,6 +18,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from .test_audit_20261221_companion import needs_node
 from .test_companion_restore_page import _fill, _page, _words
 
@@ -52,6 +54,17 @@ document.createElement = (tag) => focusable(make(tag));
 const ev = (more) => Object.assign({ preventDefault() { this.stopped = true; } }, more || {});
 const send = async (el, name, event) => {
   (el.listeners[name] || []).forEach((fn) => fn(event));
+  await settle();
+};
+// A release with no click ends at once, except where a test says otherwise.
+RESTORE_CLICK_MS = 1;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const restoreCard = byId("restore-card");
+// The window hears a click first, then the control under it.
+const clickAfterRelease = async (el, seen) => {
+  if (windowListeners.click) windowListeners.click(ev({ button: 0 }));
+  if (seen) seen();
+  if (el) (el.listeners.click || []).forEach((fn) => fn(ev({ detail: 1 })));
   await settle();
 };
 const write = (value) => {
@@ -558,6 +571,176 @@ out.dropped = [rows().length, marked()];
 
     assert (out["held"], out["later"]) == (2, 3)
     assert out["dropped"] == [3, [False, True, False]]
+
+
+@needs_node
+@pytest.mark.parametrize("pointer", ["mouse", "touch"])
+def test_h_an_answer_is_drawn_after_the_click_has_been_delivered(
+    tmp_path: Path, pointer: str
+) -> None:
+    out = _run(
+        tmp_path,
+        """
+RESTORE_CLICK_MS = 500;
+const pointer = ev({ button: 0, pointerType: "POINTER" });
+answers[""] = listed([older()]);
+await open();
+answers[""] = listed([row(), older()]);
+hold();
+await click("btn-restore-again");
+await send(restoreCard, "pointerdown", pointer);
+await free();
+out.held = rows().length;
+windowListeners.pointerup(pointer);
+// A finger: the click comes some milliseconds after the release.
+await sleep(10);
+out.released = rows().length;
+await clickAfterRelease(null, () => { out.delivered = rows().length; });
+out.after = rows().length;
+""".replace("POINTER", pointer),
+    )
+
+    assert (out["held"], out["released"], out["delivered"], out["after"]) == (1, 1, 1, 2)
+
+
+@needs_node
+def test_h_a_release_with_no_click_is_waited_for_a_short_time_only(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        """
+RESTORE_CLICK_MS = 100;
+answers[""] = listed([older()]);
+await open();
+const lookWhileHeld = async (copies) => {
+  answers[""] = listed(copies);
+  hold();
+  await click("btn-restore-again");
+  await send(restoreCard, "pointerdown", ev({ button: 0 }));
+  await free();
+};
+await lookWhileHeld([row(), older()]);
+windowListeners.pointerup(ev({ button: 0 }));
+await sleep(10);
+out.soon = rows().length;
+await sleep(150);
+out.later = rows().length;
+await lookWhileHeld([older()]);
+windowListeners.pointercancel(ev({ button: 0 }));
+await sleep(10);
+out.cancelled = rows().length;
+// Pressed again before the click came: the answer waits for this press too.
+await lookWhileHeld([row(), older()]);
+windowListeners.pointerup(ev({ button: 0 }));
+await send(restoreCard, "pointerdown", ev({ button: 0 }));
+await sleep(150);
+out.again = rows().length;
+windowListeners.pointerup(ev({ button: 0 }));
+await clickAfterRelease(null);
+out.end = rows().length;
+""",
+    )
+
+    assert (out["soon"], out["later"]) == (1, 2)
+    assert out["cancelled"] == 1
+    assert (out["again"], out["end"]) == (1, 2)
+
+
+@needs_node
+def test_h_an_erased_folder_comes_back_after_the_click(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        """
+RESTORE_CLICK_MS = 500;
+const target = byId("inp-restore-target");
+const leave = async () => {
+  target.value = "";
+  await send(target, "input");
+  await send(restoreCard, "pointerdown", ev({ button: 0 }));
+  document.activeElement = null;
+  await send(target, "blur");
+};
+const release = async () => {
+  windowListeners.pointerup(ev({ button: 0 }));
+  await sleep(10);
+};
+await open();
+await leave();
+out.held = target.value;
+await release();
+await clickAfterRelease(null, () => { out.delivered = target.value; });
+out.after = target.value;
+await leave();
+target.focus();
+await release();
+await clickAfterRelease(null);
+out.focused = target.value;
+""",
+    )
+
+    assert (out["held"], out["delivered"], out["after"]) == ("", "", "/home/a/Datacron")
+    assert out["focused"] == ""
+
+
+@needs_node
+@pytest.mark.parametrize("pointer", ["mouse", "touch"])
+def test_h_the_redraw_of_a_running_restore_keeps_the_click_on_cancel(
+    tmp_path: Path, pointer: str
+) -> None:
+    out = _run(
+        tmp_path,
+        """
+RESTORE_CLICK_MS = 500;
+const pointer = ev({ button: 0, pointerType: "POINTER" });
+await open();
+progress = [job()];
+await press();
+await send(restoreCard, "pointerdown", pointer);
+const before = line();
+progress = [job({ step: "writing" })];
+await settle();
+windowListeners.pointerup(pointer);
+await sleep(10);
+out.held = line() === before;
+await clickAfterRelease(byId("btn-restore-stop"), () => { out.delivered = line() === before; });
+out.cancelled = sent("/api/restore/cancel").length;
+out.redrawn = line() !== before;
+progress = [done()];
+await settle();
+""".replace("POINTER", pointer),
+    )
+
+    assert (out["held"], out["delivered"], out["redrawn"]) == (True, True, True)
+    assert out["cancelled"] == 1
+
+
+@needs_node
+def test_h_the_redraw_of_a_running_emergency_copy_waits_too(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        """
+RESTORE_CLICK_MS = 500;
+const running = (step) => ({ kind: "copy", status: "running", step: step, done: 0,
+  total: 0, files: 0, seconds_left: null, stalled_seconds: 0, can_stop: true,
+  stopping: false, disk: "E:/", disk_label: "USB stick (E:)", folder: "Datacron 1" });
+let step = "preparing";
+routes["/api/emergency/progress"] = () => [200, running(step)];
+adoptEmergencyJob(running(step));
+await settle();
+const before = said("emergency-now");
+await send(byId("emergency-card"), "pointerdown", ev({ button: 0 }));
+step = "writing";
+await settle();
+windowListeners.pointerup(ev({ button: 0 }));
+await sleep(10);
+out.held = said("emergency-now") === before;
+await clickAfterRelease(null);
+out.redrawn = said("emergency-now") !== before;
+routes["/api/emergency/progress"] = () => [200, { status: "none" }];
+await settle();
+""",
+    )
+
+    assert (out["held"], out["redrawn"]) == (True, True)
 
 
 @needs_node

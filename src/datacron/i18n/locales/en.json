@@ -2128,7 +2128,7 @@
       "used_title": "Datacron now uses these notes",
       "failed_title": "Your notes were not put back",
       "looking": "Looking for copies on the sticks and disks...",
-      "found_chosen_one": "{count} copy found. One is already chosen.",
+      "found_chosen_one": "{count} copy found. It is already chosen.",
       "found_chosen_other": "{count} copies found. One is already chosen.",
       "found_one": "{count} copy found: choose it.",
       "found_other": "{count} copies found: choose one.",
