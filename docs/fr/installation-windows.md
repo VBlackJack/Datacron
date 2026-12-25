@@ -134,12 +134,16 @@ L'installeur n'est pas signé. Tu peux vérifier que ta copie est bien celle qui
 ### Dernière page, "Fin de l'installation de Datacron"
 
 1. Lis le message. **Datacron est prêt** signifie que la configuration a réussi. Il peut aussi
-   dire qu'aucun assistant IA n'a été trouvé sur cet ordinateur (installes-en un, puis relance
-   l'installeur), que la configuration n'est pas allée au bout, ou que les instructions mémoire
+   dire qu'aucun assistant IA n'a été trouvé sur cet ordinateur (installes-en un, puis relie-le dans
+   Datacron Companion, sur la page **Clients MCP**), que la configuration n'est pas allée au bout, ou que les instructions mémoire
    n'ont pas pu être écrites.
 2. **Ouvrir Datacron Companion** est décochée : coche-la pour ouvrir le panneau de contrôle
    maintenant.
 3. Clique sur **Terminer**.
+
+Pour retrouver des notes depuis une copie sur un nouvel ordinateur, coche cette case, puis appuie
+sur **Retrouver mes notes depuis une copie** dans le panneau : voir
+[Retrouver tes notes depuis une copie](backup-and-transfer.md#retrouver-tes-notes-depuis-une-copie).
 
 ### Après l'installation
 

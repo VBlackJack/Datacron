@@ -1984,6 +1984,11 @@
     "migration": {
       "profile_not_updated": "The migration succeeded but the Companion profile could not be updated; set the documentation vault to {vault} and the memory vault to {memory_vault}, then save the vaults."
     },
+    "restore": {
+      "open": "Get my notes back from a copy",
+      "start": "Put my notes back",
+      "use": "Use these notes"
+    },
     "emergency": {
       "title": "Emergency copy",
       "intro": "To leave quickly, to change computers, or to hand your notes to someone else.",
@@ -2621,19 +2626,20 @@
       "readme_missing": "WARNING: {count} file(s) or folder(s) could not be copied and are not in this copy:",
       "readme_not_copied": "Not copied, although Datacron on the first computer could also read them:",
       "readme_install_title": "TO GET EVERYTHING BACK IN DATACRON, ON ANOTHER WINDOWS COMPUTER",
-      "readme_already": "1. If Datacron Companion is already in the Start menu, go to step 4.",
-      "readme_installer": "2. Double-click \"{installer}\" in this folder. If Windows shows a blue window, click \"More info\", then \"Run anyway\", only if you trust the person who gave you this disk. Otherwise download {installer} from {address} and run that one.",
+      "readme_already": "1. If \"Datacron Companion\" is in the Start menu, open it and go to step 4.",
+      "readme_installer": "2. Double-click \"{installer}\" in this folder.\n   If Windows shows a blue window, click \"More info\", then \"Run anyway\", only if you trust the person who gave you this disk. Otherwise download {installer} from {address} and run that one.",
       "readme_download": "2. The installer is not on this disk. Download {installer}, version {version} or newer, from {address} and run it.",
-      "readme_no_assistant": "3. If it says that no AI assistant was found, go on: your notes do not need one.",
-      "readme_command": "4. Open PowerShell from the Start menu. If this disk is not {drive} on this computer, change the letter in the line below. Type the line, then press Enter:",
-      "readme_nothing_lost": "Nothing is erased: the notes go to new folders. Keep this disk until you have seen your notes on the new computer.",
+      "readme_finish": "3. The installer asks a few questions, such as \"Where are your notes?\".\n   Keep what is proposed: do not change the box \"Keep the memory in a separate folder\", and if it asks about the settings, choose \"Keep my current Datacron configuration (recommended)\".\n   On the last page, tick \"Open Datacron Companion\", then click \"Finish\". If that page says that no AI assistant was found, go on: your notes do not need one.",
+      "readme_get": "4. In Datacron Companion, on the \"Home\" page, press \"Get my notes back from a copy\". Leave this disk plugged in.",
+      "readme_put": "5. A copy is already chosen: check its date, then press \"Put my notes back\". Wait until the page says that your notes are back.",
+      "readme_use": "6. Press \"Use these notes\".",
+      "readme_older": "If you do not see the button of step 4, or if the computer answers that you must update Datacron, this Datacron is older than the copy. Close it, its window with the black background too, do steps 2 and 3, then step 4 again.",
+      "readme_nothing_lost": "Nothing is erased: your notes go to a new folder, and nothing already in use changes before \"Use these notes\". Keep this disk until you have seen your notes there.",
+      "readme_other_command": "Once Datacron is installed there, open a terminal in this folder and type this line. The notes go to new folders:",
       "readme_other_system": "ON A MAC OR ON LINUX\nOpen the copy file to read the notes at once.\nInstalling Datacron there needs internet and a terminal.\nThe steps are at https://github.com/VBlackJack/datacron",
       "readme_missing_more": "And {count} more.",
-      "readme_aside": "{count} file(s) have a name that the copy cannot take. They are in \"{file}\", beside this text, some of them under a changed name. Open it the same way to get them.",
-      "readme_plain_installer": "\"{installer}\", in this folder, installs Datacron on a Windows computer. You do not need it to read the notes.",
-      "readme_update": "If the computer answers that you must update Datacron, do step 2, then step 4 again.",
-      "readme_show": "5. The notes are now in {notes}, and Datacron does not show them yet. Run the installer of step 2 again. When it asks \"Where are your notes?\", choose {notes}. If it asks about the settings, choose \"Keep my current Datacron configuration (recommended)\". Then open Datacron Companion from the Start menu.",
-      "readme_show_two": "5. The notes are now in {notes}, the memory is in {memory}, and Datacron does not show them yet. Run the installer of step 2 again. When it asks \"Where are your notes?\", choose {notes}, tick \"Keep the memory in a separate folder\", and choose {memory} on the next page. If it asks about the settings, choose \"Keep my current Datacron configuration (recommended)\". Then open Datacron Companion from the Start menu."
+      "readme_aside": "{count} file(s) have a name that the copy cannot take. They are in \"{file}\", beside this text, some of them under a changed name. Open it the same way to get them. Datacron does not put them back.",
+      "readme_plain_installer": "\"{installer}\", in this folder, installs Datacron on a Windows computer. You do not need it to read the notes."
     },
     "shortened_list": {
       "intro": "Some names are too long for Windows to show them inside a ZIP, so these files carry a shorter name in this archive. Their content is unchanged, and an import with Datacron gives them their real name back.",

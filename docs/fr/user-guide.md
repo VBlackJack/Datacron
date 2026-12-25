@@ -387,7 +387,9 @@ Tu formules en langage naturel ; Claude traduit en appels d'outils. Quelques exe
 
 - **Garde un seul rédacteur** sur le vault : l'écriture concurrente multi-machines n'est pas
   supportée.
-- **Sauvegarde ton vault** : voir [Sauvegarde, export et import](backup-and-transfer.md).
+- **Sauvegarde ton vault** : voir [Sauvegarde, export et import](backup-and-transfer.md). Pour
+  retrouver tes notes, appuie sur **Retrouver mes notes depuis une copie** sur la page Accueil du
+  panneau ([étapes](backup-and-transfer.md#retrouver-tes-notes-depuis-une-copie)).
 - **Ferme tous les autres clients et serveurs** avant un manifeste d'organisation ; ne confirme
   jamais un token produit pour un autre hash ou un autre état du vault.
 - **Laisse l'écriture désactivée** tant que tu n'en as pas besoin ; active-la sur un

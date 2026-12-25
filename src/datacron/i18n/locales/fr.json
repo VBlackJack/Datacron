@@ -1984,6 +1984,11 @@
     "migration": {
       "profile_not_updated": "La migration a réussi mais le profil Companion n'a pas pu être mis à jour ; indiquez {vault} comme vault de documentation et {memory_vault} comme vault mémoire, puis enregistrez les vaults."
     },
+    "restore": {
+      "open": "Retrouver mes notes depuis une copie",
+      "start": "Remettre mes notes en place",
+      "use": "Utiliser ces notes"
+    },
     "emergency": {
       "title": "Copie d'urgence",
       "intro": "Pour partir vite, changer d'ordinateur, ou remettre vos notes à quelqu'un d'autre.",
@@ -2621,19 +2626,20 @@
       "readme_missing": "ATTENTION : {count} fichier(s) ou dossier(s) n'ont pas pu être copiés et ne sont pas dans cette copie :",
       "readme_not_copied": "Non copiés, alors que Datacron pouvait aussi les lire sur le premier ordinateur :",
       "readme_install_title": "POUR TOUT RETROUVER DANS DATACRON, SUR UN AUTRE ORDINATEUR WINDOWS",
-      "readme_already": "1. Si Datacron Companion est déjà dans le menu Démarrer, passez à l'étape 4.",
-      "readme_installer": "2. Double-cliquez sur \"{installer}\" dans ce dossier. Si Windows affiche une fenêtre bleue, cliquez sur \"Informations complémentaires\", puis sur \"Exécuter quand même\", seulement si vous faites confiance à la personne qui vous a remis ce disque. Sinon téléchargez {installer} sur {address} et lancez celui-là.",
+      "readme_already": "1. Si \"Datacron Companion\" est dans le menu Démarrer, ouvrez-le et passez à l'étape 4.",
+      "readme_installer": "2. Double-cliquez sur \"{installer}\" dans ce dossier.\n   Si Windows affiche une fenêtre bleue, cliquez sur \"Informations complémentaires\", puis sur \"Exécuter quand même\", seulement si vous faites confiance à la personne qui vous a remis ce disque. Sinon téléchargez {installer} sur {address} et lancez celui-là.",
       "readme_download": "2. L'installeur n'est pas sur ce disque. Téléchargez {installer}, version {version} ou plus récente, sur {address} et lancez-le.",
-      "readme_no_assistant": "3. S'il dit qu'aucun assistant IA n'a été trouvé, continuez : vos notes n'en ont pas besoin.",
-      "readme_command": "4. Ouvrez PowerShell depuis le menu Démarrer. Si ce disque n'est pas {drive} sur cet ordinateur, changez la lettre dans la ligne ci-dessous. Tapez la ligne, puis appuyez sur Entrée :",
-      "readme_nothing_lost": "Rien n'est effacé : les notes vont dans de nouveaux dossiers. Gardez ce disque jusqu'à ce que vous ayez vu vos notes sur le nouvel ordinateur.",
+      "readme_finish": "3. L'installeur pose quelques questions, comme \"Où sont vos notes ?\".\n   Gardez ce qui est proposé : ne changez pas la case \"Garder la mémoire dans un dossier séparé\", et s'il pose la question des réglages, choisissez \"Garder ma configuration Datacron actuelle (recommandé)\".\n   À la dernière page, cochez \"Ouvrir Datacron Companion\", puis cliquez sur \"Terminer\". Si cette page dit qu'aucun assistant IA n'a été trouvé, continuez : vos notes n'en ont pas besoin.",
+      "readme_get": "4. Dans Datacron Companion, sur la page \"Accueil\", appuyez sur \"Retrouver mes notes depuis une copie\". Laissez ce disque branché.",
+      "readme_put": "5. Une copie est déjà choisie : vérifiez sa date, puis appuyez sur \"Remettre mes notes en place\". Attendez que la page dise que vos notes sont revenues.",
+      "readme_use": "6. Appuyez sur \"Utiliser ces notes\".",
+      "readme_older": "Si vous ne voyez pas le bouton de l'étape 4, ou si l'ordinateur répond qu'il faut mettre Datacron à jour, ce Datacron est plus ancien que la copie. Fermez-le, ainsi que sa fenêtre à fond noir, faites les étapes 2 et 3, puis de nouveau l'étape 4.",
+      "readme_nothing_lost": "Rien n'est effacé : vos notes vont dans un nouveau dossier, et rien de ce qui est utilisé ne change avant \"Utiliser ces notes\". Gardez ce disque jusqu'à ce que vous ayez vu vos notes là-bas.",
+      "readme_other_command": "Une fois Datacron installé, ouvrez un terminal dans ce dossier et tapez cette ligne. Les notes vont dans de nouveaux dossiers :",
       "readme_other_system": "SUR UN MAC OU SOUS LINUX\nOuvrez le fichier de la copie pour lire les notes tout de suite.\nInstaller Datacron y demande internet et un terminal.\nLes étapes sont sur https://github.com/VBlackJack/datacron",
       "readme_missing_more": "Et {count} autre(s).",
-      "readme_aside": "{count} fichier(s) portent un nom que la copie ne peut pas prendre. Ils sont dans \"{file}\", à côté de ce texte, certains sous un nom changé. Ouvrez-le de la même façon pour les retrouver.",
-      "readme_plain_installer": "\"{installer}\", dans ce dossier, installe Datacron sur un ordinateur Windows. Il n'est pas nécessaire pour lire les notes.",
-      "readme_update": "Si l'ordinateur répond qu'il faut mettre Datacron à jour, faites l'étape 2, puis de nouveau l'étape 4.",
-      "readme_show": "5. Les notes sont maintenant dans {notes}, et Datacron ne les montre pas encore. Relancez l'installeur de l'étape 2. Quand il demande \"Où sont vos notes ?\", choisissez {notes}. S'il pose la question des réglages, choisissez \"Garder ma configuration Datacron actuelle (recommandé)\". Puis ouvrez Datacron Companion depuis le menu Démarrer.",
-      "readme_show_two": "5. Les notes sont maintenant dans {notes}, la mémoire est dans {memory}, et Datacron ne les montre pas encore. Relancez l'installeur de l'étape 2. Quand il demande \"Où sont vos notes ?\", choisissez {notes}, cochez \"Garder la mémoire dans un dossier séparé\", puis choisissez {memory} à la page suivante. S'il pose la question des réglages, choisissez \"Garder ma configuration Datacron actuelle (recommandé)\". Puis ouvrez Datacron Companion depuis le menu Démarrer."
+      "readme_aside": "{count} fichier(s) portent un nom que la copie ne peut pas prendre. Ils sont dans \"{file}\", à côté de ce texte, certains sous un nom changé. Ouvrez-le de la même façon pour les retrouver. Datacron ne les remet pas en place.",
+      "readme_plain_installer": "\"{installer}\", dans ce dossier, installe Datacron sur un ordinateur Windows. Il n'est pas nécessaire pour lire les notes."
     },
     "shortened_list": {
       "intro": "Certains noms sont trop longs pour que Windows les affiche dans un ZIP : ces fichiers portent donc un nom plus court dans cette archive. Leur contenu est inchangé, et un import avec Datacron leur rend leur vrai nom.",

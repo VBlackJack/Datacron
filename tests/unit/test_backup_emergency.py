@@ -103,11 +103,11 @@ def _text(folder: Path) -> str:
 
 
 def _restore(folder: Path, target: Path) -> None:
-    """Run the command the text on the disk gives, with folders of this test."""
+    """Run the command the text on the disk gives for macOS and Linux, in folders of this test."""
     (line,) = {line.strip() for line in _text(folder).split("\r\n") if "datacron import" in line}
     words = [word.strip("'") for word in shlex.split(line, posix=False)][1:]
     words[1] = str(folder / copying.ARCHIVE_NAME)
-    words = [word.replace("C:\\Datacron", str(target)) for word in words]
+    words = [word.replace("~/Datacron", str(target)) for word in words]
     result = CliRunner().invoke(app, words)
     assert result.exit_code == 0, f"{result.output}\n{result.exception!r}"
 
@@ -834,7 +834,7 @@ def test_the_text_leads_to_the_notes_with_the_words_of_the_installer(
         for prefix, lines in (("english.", iss), ("", french)):
             (line,) = [item for item in lines if item.startswith(f"{prefix}{key}=")]
             assert f'"{line.split("=", 1)[1].strip()}"' in text, key
-    assert "C:\\Datacron\\memory" in text
+    assert "~/Datacron/memory" in text
     assert "update Datacron" in text
     assert "mettre Datacron à jour" in text
 
