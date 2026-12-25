@@ -99,13 +99,14 @@ def _refused(panel: Path, disk: Path) -> CompanionRefusalError:
 def _hold_the_copy(
     monkeypatch: pytest.MonkeyPatch, released: threading.Event, step: str = "preparing"
 ) -> threading.Event:
-    """Keep the job where it is, after it entered ``step``."""
+    """Keep the job where it is, after it entered ``step``; a job already running is not."""
     reached = threading.Event()
     real = panel_emergency._Job.step
+    earlier = set(threading.enumerate())
 
     def stepped(job: Any, name: str) -> None:
         real(job, name)
-        if name == step and not reached.is_set():
+        if name == step and job not in earlier and not reached.is_set():
             reached.set()
             released.wait(JOB_SECONDS * 2)
 
@@ -114,6 +115,26 @@ def _hold_the_copy(
 
 
 # The disks
+
+
+def test_the_hold_of_a_copy_ignores_a_job_of_an_earlier_case(
+    panel: Path,
+    stick: Path,
+    disks: Disks,
+    monkeypatch: pytest.MonkeyPatch,
+    held: threading.Event,
+) -> None:
+    gate = threading.Event()
+    earlier = _hold_the_copy(monkeypatch, gate)
+    call(panel_emergency.start_emergency_copy, panel, disk=str(stick))
+    assert earlier.wait(30)
+
+    reached = _hold_the_copy(monkeypatch, held, "packing")
+    held.set()
+    gate.set()
+    finished(panel)
+
+    assert not reached.is_set()
 
 
 def test_the_one_removable_disk_is_listed_by_its_name_and_already_chosen(
