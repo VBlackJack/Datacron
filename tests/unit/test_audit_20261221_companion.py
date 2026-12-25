@@ -477,6 +477,10 @@ def test_search_count_is_partial_after_a_budget_cut_or_left_out_notes(
 
 # --- the page ----------------------------------------------------------------------
 
+# Only ends a process that hangs: the slowest scenario takes about 15 s, and several times
+# that on a busy computer.
+_PAGE_TIMEOUT_SECONDS: Final[int] = 300
+
 _NODE_PAGE: Final[str] = r"""
 const elements = {};
 function element(id) {
@@ -539,6 +543,39 @@ const fetch = async (path, init) => {
   const [status, payload] = routes[name](init.body ? JSON.parse(init.body) : null);
   return { ok: status < 400, status, text: async () => JSON.stringify(payload) };
 };
+// The time of the page is simulated: once nothing is left to run, it goes straight to the
+// next timer. The order of the timers is the one of their delays, however busy the computer
+// is. Only promises may be waited for besides: a real file or network answer would come late.
+// A scenario fires fewer than 100 timers: a page that polls for ever fails at once.
+const MOST_TIMERS = 10000;
+const clock = { now: 0, made: 0, fired: 0, timers: new Map(), turning: false };
+function turn() {
+  if (clock.turning || !clock.timers.size) return;
+  clock.turning = true;
+  // Runs once every promise already kept has been followed.
+  setImmediate(() => {
+    clock.turning = false;
+    let next = null;
+    clock.timers.forEach((timer, id) => {
+      if (!next || timer.at < next.at) next = { id: id, at: timer.at, act: timer.act };
+    });
+    if (!next) return;
+    clock.fired += 1;
+    if (clock.fired > MOST_TIMERS) throw new Error("the page never stops waiting");
+    clock.timers.delete(next.id);
+    clock.now = next.at;
+    turn();
+    next.act();
+  });
+}
+const setTimeout = (act, delay) => {
+  clock.made += 1;
+  // As in node, a timer waits at least 1 ms.
+  clock.timers.set(clock.made, { at: clock.now + Math.max(1, delay || 0), act: act });
+  turn();
+  return clock.made;
+};
+const clearTimeout = (id) => { clock.timers.delete(id); };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const click = async (id) => { byId(id).listeners.click.forEach((fn) => fn()); await settle(); };
 const copy = (v) => JSON.parse(JSON.stringify(v));
@@ -573,7 +610,7 @@ def _run_page(tmp_path: Path, scenario: str) -> dict[str, Any]:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=60,
+        timeout=_PAGE_TIMEOUT_SECONDS,
         check=False,
     )
     assert done.returncode == 0, done.stderr
@@ -582,6 +619,46 @@ def _run_page(tmp_path: Path, scenario: str) -> dict[str, Any]:
 
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+
+
+@needs_node
+def test_a_late_process_never_changes_the_order_of_the_timers(tmp_path: Path) -> None:
+    # The process is late on purpose: 30 ms of work where 5 ms were asked.
+    out = _run_page(
+        tmp_path,
+        """
+const seen = [];
+const late = () => { const end = performance.now() + 30; while (performance.now() < end); };
+const answer = async () => "poll";
+const poll = async () => {
+  late();
+  seen.push(await answer());
+  if (seen.length < 4) setTimeout(poll, 5);
+};
+setTimeout(poll, 5);
+setTimeout(() => seen.push("click"), 12);
+const dropped = setTimeout(() => seen.push("dropped"), 18);
+setTimeout(() => clearTimeout(dropped), 17);
+setTimeout(() => seen.push("first"), 19);
+setTimeout(() => seen.push("second"), 19);
+await settle();
+out.seen = seen;
+""",
+    )
+
+    assert out["seen"] == ["poll", "poll", "click", "poll", "first", "second"]
+
+
+@needs_node
+def test_a_page_that_never_stops_waiting_fails_with_a_reason(tmp_path: Path) -> None:
+    with pytest.raises(AssertionError, match="never stops waiting"):
+        _run_page(
+            tmp_path,
+            """
+const again = () => setTimeout(again, 1);
+again();
+""",
+        )
 
 
 @needs_node

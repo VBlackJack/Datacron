@@ -29,6 +29,8 @@ from datacron.companion.ui import render_companion_html
 from .test_audit_20261221_companion import _run_page, needs_node
 
 _LANGUAGES = ("en", "fr")
+# Failed answers in a row before the page gives up (EMERGENCY_LOST_AFTER in the page).
+_LOST_AFTER = 5
 _LOCALES = Path(__file__).resolve().parents[2] / "src" / "datacron" / "i18n" / "locales"
 # Dashes, curly quotes, the one-character ellipsis and French guillemets.
 _TYPOGRAPHIC = "[\u2013\u2014\u2018\u2019\u201c\u201d\u2026\u00ab\u00bb\u0153\u00e6]"
@@ -716,6 +718,7 @@ delete routes["/api/emergency/progress"];
 await copying();
 await new Promise((resolve) => setTimeout(resolve, 200));
 out.lost = [said("emergency-error"), shown("btn-emergency-again")];
+out.asked = sent("/api/emergency/progress").length;
 routes["/api/emergency/progress"] = () => [200, done()];
 await click("btn-emergency-again");
 await settle();
@@ -725,6 +728,7 @@ out.after = [said("emergency-error"), said("emergency-now")];
     words = _words(language)
 
     assert out["lost"] == [companion_i18n_bundle(language)["app"]["no_answer"], True]
+    assert out["asked"] == _LOST_AFTER
     assert out["after"] == ["", words["done"]]
 
 
@@ -867,9 +871,11 @@ def test_a_panel_that_no_longer_answers_promises_no_end(tmp_path: Path, language
         """
 progress = [job({ step: "writing", done: 1024, total: 4096, seconds_left: 60 })];
 await copying();
+const before = sent("/api/emergency/progress").length;
 routes["/api/emergency/progress"] = () => [503, { error: "Gone." }];
 await new Promise((resolve) => setTimeout(resolve, 100));
 await settle();
+out.asked = sent("/api/emergency/progress").length - before;
 out.screen = screen();
 out.shown = [shown("emergency-bar"), shown("emergency-amount"), shown("btn-emergency-stop"),
   shown("btn-emergency-again")];
@@ -880,6 +886,7 @@ out.shown = [shown("emergency-bar"), shown("emergency-amount"), shown("btn-emerg
     assert out["screen"]["now"] == words["lost"].replace("{folder}", "Datacron 2026-12-24 16h05")
     assert out["screen"]["facts"] == ""
     assert out["shown"] == [False, False, False, True]
+    assert out["asked"] == _LOST_AFTER
 
 
 @needs_node

@@ -826,6 +826,7 @@ out.guard = Boolean(guard.stopped);
 
 # Every order of up to four gestures, with looks that answer at once or one gesture later.
 _TABLE = r"""
+// Nothing here starts a timer: a turn of node would let the simulated clock go to the next one.
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 // Dates are formatted at every drawing and cost most of the time.
 formatWhen = (value) => String(value);

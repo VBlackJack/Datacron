@@ -28,6 +28,8 @@ from datacron.companion.ui import render_companion_html
 from .test_audit_20261221_companion import _run_page, needs_node
 
 _LANGUAGES = ("en", "fr")
+# Failed answers in a row before the page gives up (EMERGENCY_LOST_AFTER in the page).
+_LOST_AFTER = 5
 _LOCALES = Path(__file__).resolve().parents[2] / "src" / "datacron" / "i18n" / "locales"
 # Dashes, curly quotes, the one-character ellipsis, French guillemets and ligatures.
 _TYPOGRAPHIC = "[\u2013\u2014\u2018\u2019\u201c\u201d\u2026\u00ab\u00bb\u0153\u00e6]"
@@ -447,8 +449,10 @@ STATE.restore = { job: job({ step: "writing", done: 3, total: 4 }) };
 progress = [job({ step: "writing", done: 3, total: 4 })];
 await click("btn-global-refresh");
 out.found = [shown("restore-view"), said("restore-now")];
+const before = sent("/api/restore/progress").length;
 routes["/api/restore/progress"] = () => { throw new Error("gone"); };
 await new Promise((resolve) => setTimeout(resolve, 200));
+out.asked = sent("/api/restore/progress").length - before;
 out.lost = screen();
 out.buttons = [shown("restore-bar"), shown("btn-restore-stop"), shown("btn-restore-again")];
 """,
@@ -459,6 +463,7 @@ out.buttons = [shown("restore-bar"), shown("btn-restore-stop"), shown("btn-resto
     assert out["lost"]["now"] == words["lost"]
     assert out["lost"]["facts"] == ""
     assert out["buttons"] == [False, False, True]
+    assert out["asked"] == _LOST_AFTER
 
 
 @needs_node
