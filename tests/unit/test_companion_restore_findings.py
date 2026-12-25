@@ -188,3 +188,30 @@ def test_the_installer_does_not_leave_restored_notes_for_an_empty_folder(tmp_pat
     (proposed / "new.md").write_text("# New\n", encoding="utf-8")
     assert _launch(*switch).exit_code == 0
     assert _stored(tmp_path)["vault_path"] == str(proposed.resolve())
+
+
+def test_a_typed_folder_without_a_copy_chooses_nothing(
+    panel: Path, copy: Path, tmp_path: Path
+) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    listed = _look(panel, str(empty))
+
+    assert [row["path"] for row in listed["copies"]] == [str(copy)]
+    assert listed["also"] == {"path": str(empty), "kind": "folder"}
+    assert listed["chosen"] is None
+
+
+def test_a_typed_copy_that_failed_is_not_chosen_again(
+    panel: Path, copy: Path, target: Path, tmp_path: Path
+) -> None:
+    made = tmp_path / "damaged" / "Datacron-copy.zip"
+    _rewrite(copy, made, content={"memory/_memory/lesson.md": b"other"})
+    assert _look(panel, str(made))["chosen"] == str(made)
+
+    _failed(_restore(panel, made, target), "damaged")
+    listed = _look(panel, str(made))
+
+    assert listed["also"] == {"path": str(made), "kind": "file", "failed": True}
+    assert listed["chosen"] is None

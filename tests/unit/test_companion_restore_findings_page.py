@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -157,7 +158,7 @@ await settle();
 
 
 @needs_node
-def test_a_wrong_path_says_so_and_a_picked_row_empties_it(tmp_path: Path) -> None:
+def test_a_wrong_path_says_so_until_a_row_is_picked(tmp_path: Path) -> None:
     out = _run(
         tmp_path,
         "en",
@@ -176,7 +177,7 @@ out.kept = rows().map((line) => line.checked);
     )
 
     assert out["missing"] == {"shown": True, "enabled": False}
-    assert out["picked"] == ["", {"shown": True, "enabled": True}, ""]
+    assert out["picked"] == ["/nowhere", {"shown": True, "enabled": True}, ""]
     assert out["kept"] == [False, True]
 
 
@@ -462,3 +463,242 @@ out.date = formatWhen(date);
             button=bundle["restore"]["open"],
         )
     )
+
+
+# One rule says which copy starts: the drawing, the sentences and the press read it.
+
+# A look that answers by what was typed, and a press of the mouse as a browser does it.
+_BY_PATH = r"""
+const answers = {};
+routes["/api/restore/look"] = (body) => [200, copy(answers[(body || {}).also || ""])];
+let changed = false;
+const write = async (value) => {
+  byId("inp-restore-path").value = value;
+  changed = true;
+  await fire("inp-restore-path", "input");
+};
+const press = async () => {
+  let kept = false;
+  const event = { preventDefault: () => { kept = true; } };
+  (byId("btn-restore-start").listeners.mousedown || []).forEach((fn) => fn(event));
+  if (!kept && changed) { changed = false; await fire("inp-restore-path", "change"); }
+  if (!byId("btn-restore-start").disabled) await click("btn-restore-start");
+  await settle();
+};
+const checked = () => rows().map((line) => line.checked);
+const FIRST = "/disk/Datacron Backups/first.zip";
+"""
+
+
+@needs_node
+def test_a_row_picked_while_a_path_is_looked_at_starts(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        "en",
+        _BY_PATH
+        + """
+answers[""] = listed([row(), older()]);
+answers["/nowhere"] = listed([row(), older()], { chosen: null,
+  also: { path: "/nowhere", kind: "missing" } });
+await open();
+hold();
+await write("/nowhere");
+await fire("inp-restore-path", "change");
+await pick(1);
+out.picked = [start(), screen().error, checked()];
+await free();
+out.later = [start(), screen().error, checked()];
+progress = [done()];
+await press();
+out.started = started_with();
+""",
+    )
+
+    ready = [{"shown": True, "enabled": True}, "", [False, True]]
+    assert out["picked"] == ready
+    assert out["later"] == ready
+    assert out["started"] == ["/disk/Datacron Backups/d.zip"]
+
+
+@needs_node
+def test_a_copy_picked_from_the_typed_folder_stays_after_a_failure(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        "en",
+        _BY_PATH
+        + """
+const newer = older({ path: FIRST, created: "2026-12-02T08:00:00+01:00" });
+answers[""] = listed([row()]);
+answers["/disk"] = listed([row(), newer, older()], { chosen: FIRST,
+  also: { path: "/disk", kind: "folder" } });
+started = failed("target", { path: "/home/a/Datacron" }, { archive: OLD });
+await open();
+await type("inp-restore-path", "/disk");
+await pick(2);
+await press();
+await settle();
+out.kept = [byId("inp-restore-path").value, checked()];
+await click("btn-restore-again");
+out.again = checked();
+await press();
+out.started = started_with();
+""",
+    )
+
+    assert out["kept"] == ["/disk", [False, False, True]]
+    assert out["again"] == [False, False, True]
+    assert out["started"] == ["/disk/Datacron Backups/d.zip"] * 2
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_typed_folder_without_a_copy_starts_nothing(tmp_path: Path, language: str) -> None:
+    out = _run(
+        tmp_path,
+        language,
+        _BY_PATH
+        + """
+answers[""] = listed([row()]);
+answers["/empty"] = listed([row()], { chosen: null,
+  also: { path: "/empty", kind: "folder" } });
+await open();
+await write("/empty");
+await press();
+out.said = [screen().error, start().enabled, checked(), started_with()];
+await pick(0);
+out.picked = [byId("inp-restore-path").value, screen().error, start().enabled];
+await write("");
+progress = [done()];
+await press();
+out.started = started_with();
+""",
+    )
+    words = _words(language)
+
+    assert out["said"] == [_fill(words["also_empty"], path="/empty"), False, [False], []]
+    assert out["picked"] == ["/empty", "", True]
+    assert out["started"] == ["/stick/Datacron 1/Datacron-copy.zip"]
+
+
+@needs_node
+def test_the_first_click_after_a_path_is_typed_starts_it(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        "en",
+        _BY_PATH
+        + """
+answers[""] = listed([row()]);
+answers["/c.zip"] = listed([row({ path: "/c.zip" })], { also: { path: "/c.zip", kind: "file" } });
+answers["/nowhere"] = listed([row()], { chosen: null,
+  also: { path: "/nowhere", kind: "missing" } });
+await open();
+await write("/nowhere");
+await press();
+out.nowhere = [sent("/api/restore/look").length, started_with(), screen().error];
+await write("/c.zip");
+out.typed = [start(), checked(), screen().now];
+progress = [done()];
+await press();
+out.started = started_with();
+""",
+    )
+    words = _words("en")
+
+    assert out["nowhere"] == [2, [], _fill(words["also_missing"], path="/nowhere")]
+    assert out["typed"] == [
+        {"shown": True, "enabled": True},
+        [False],
+        _fill(words["field_changed"], button=words["start"]),
+    ]
+    assert out["started"] == ["/c.zip"]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+@pytest.mark.parametrize(
+    ("state", "failed", "sentence"),
+    [("ok", True, "also_failed"), ("damaged", False, "also_unusable")],
+)
+def test_a_typed_copy_that_cannot_start_says_so(
+    tmp_path: Path, language: str, state: str, failed: bool, sentence: str
+) -> None:
+    out = _run(
+        tmp_path,
+        language,
+        _BY_PATH
+        + f"""
+answers[""] = listed([row()]);
+const also = {{ path: "/c.zip", kind: "file" }};
+if ({json.dumps(failed)}) also.failed = true;
+answers["/c.zip"] = listed([row(), row({{ path: "/c.zip", state: "{state}" }})],
+  {{ chosen: null, also: also }});
+await open();
+await write("/c.zip");
+await press();
+out.said = [screen().error, start().enabled, checked(), started_with()];
+""",
+    )
+
+    words = _words(language)
+    assert out["said"] == [
+        _fill(words[sentence], path="/c.zip"),
+        False,
+        [False, False],
+        [],
+    ]
+
+
+@needs_node
+def test_a_folder_looked_at_by_the_press_is_shown_and_said(tmp_path: Path) -> None:
+    out = _run(
+        tmp_path,
+        "en",
+        _BY_PATH
+        + """
+answers[""] = listed([row()]);
+answers["/disk"] = listed([row(), older()], { chosen: OLD,
+  also: { path: "/disk", kind: "folder" } });
+await open();
+await write("/disk");
+await press();
+out.first = [started_with(), screen().now, checked()];
+progress = [done()];
+await press();
+out.started = started_with();
+""",
+    )
+    words = _words("en")
+
+    said = _fill(words["folder_shown"], button=words["start"])
+    assert out["first"] == [[], said, [False, True]]
+    assert out["started"] == ["/disk/Datacron Backups/d.zip"]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_the_end_of_a_copy_of_the_assistants_speaks_of_no_notes(
+    tmp_path: Path, language: str
+) -> None:
+    out = _run(
+        tmp_path,
+        language,
+        """
+progress = [job()];
+await restore();
+progress = [done({ own_notes: false, memory: "/home/a/Datacron/memory" })];
+await settle();
+out.facts = screen().facts;
+""",
+    )
+
+    assert _words(language)["two_folders"] not in out["facts"]
+
+
+@pytest.mark.parametrize(("language", "before"), [("en", r"\bon"), ("fr", r"\b(?:le|du)")])
+def test_no_sentence_puts_a_word_before_a_date_that_brings_its_own(
+    language: str, before: str
+) -> None:
+    bundle = companion_i18n_bundle(language)
+    texts = [*bundle["restore"].values(), bundle["backups"]["restore_none_incomplete"]]
+
+    assert [text for text in texts if re.search(before + r" \{date\}", text)] == []

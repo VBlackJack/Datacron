@@ -29,7 +29,7 @@ field, a copy or a folder; quotes of "Copy as path" are removed). Answers within
      "chosen": str | null,          # the "path" of the row chosen in advance
      "target": str,                 # the new folder, to fill the field with; may be ""
      "looking": bool,               # a place has not answered yet: offer to look again
-     "also": null | {"path": str, "kind": "file" | "folder" | "missing"},
+     "also": null | {"path": str, "kind": "file" | "folder" | "missing", "failed"?: true},
      "confined": bool,              # the organization allows only folders in use
      "waiting": null | {"folder": str, "vault": str, "memory": str | null},
      "waiting_result": null | result,  # what that restore gave, when it was kept
@@ -40,8 +40,10 @@ field, a copy or a folder; quotes of "Copy as path" are removed). Answers within
 a disk, of the folders of the backups and of the folder typed; a ZIP that is no copy is
 left out, and a copy kept online only is listed for the typed folder alone.
 
-A damaged or missing typed path chooses nothing; a typed folder has one of its own
-copies chosen. A copy that a restore of this panel found damaged is never chosen again.
+A typed path chooses only among what it names: nothing when it is missing, when it names
+a copy that cannot be chosen (``also.failed``: a restore of this panel found it damaged),
+or a folder without a copy that can be; a typed folder has one of its own copies chosen.
+A copy that a restore of this panel found damaged is never chosen again.
 ``Datacron-files.zip`` beside ``Datacron-copy.zip`` holds only the files the copy could
 not take: it is not listed, and typed by itself its state is ``"aside"``.
 
@@ -764,7 +766,7 @@ def _look(context: _Context, typed: str) -> dict[str, Any]:
     def left() -> float:
         return max(0.0, deadline - time.monotonic())
 
-    also: dict[str, str] | None = None
+    also: dict[str, Any] | None = None
     rows: dict[str, dict[str, Any]] = {}
     if named is not None:
         answer = named(left())
@@ -794,13 +796,13 @@ def _look(context: _Context, typed: str) -> dict[str, Any]:
         chosen = None
     elif also is not None and also["kind"] == "folder" and named is not None:
         answer = named(0.0)
-        if answer is not None and answer[1]:
-            chosen = _chosen(answer[1])
+        chosen = None if answer is None else _chosen(answer[1])
     elif also is not None:
-        path = os.path.normcase(str(_expanded(typed)))
-        named_row = rows.get(path)
-        usable = named_row is not None and named_row["state"] == "ok"
-        chosen = str(rows[path]["path"]) if usable else None
+        named_row = rows.get(os.path.normcase(str(_expanded(typed))))
+        if named_row is not None and named_row.get("failed"):
+            also["failed"] = True
+        usable = named_row is not None and named_row["state"] == "ok" and "failed" not in also
+        chosen = str(named_row["path"]) if named_row is not None and usable else None
     return {
         "blocked": "read_only" if context.settings.read_only else "",
         "copies": copies,
