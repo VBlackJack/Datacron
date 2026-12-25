@@ -21,6 +21,7 @@ import os
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from http.client import HTTPConnection
 from pathlib import Path
@@ -336,6 +337,17 @@ def test_the_other_copy_is_checked_when_the_folder_of_the_first_is_gone(
     )
 
 
+@contextmanager
+def _short_wait(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Let the requests made inside leave their check running.
+
+    The normal limit is back on exit, so a later check has the usual time to end.
+    """
+    with monkeypatch.context() as patch:
+        patch.setattr(backups, "_VERIFY_SECONDS", 0.2)
+        yield
+
+
 def test_a_check_longer_than_the_wait_is_still_told_once(
     machine: _Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -348,11 +360,11 @@ def test_a_check_longer_than_the_wait_is_still_told_once(
         return _manifest()
 
     monkeypatch.setattr(runner, "verify_archive", slow)
-    monkeypatch.setattr(backups, "_VERIFY_SECONDS", 0.2)
 
     try:
         assert machine.listed()["check"] is None
-        first = machine.verify(_LIGHT)
+        with _short_wait(monkeypatch):
+            first = machine.verify(_LIGHT)
         # The name of the other copy of the same run asks about the same check.
         second = machine.verify(_FULL)
         during = machine.listed()["check"]
@@ -372,7 +384,8 @@ def test_a_check_longer_than_the_wait_is_still_told_once(
     # as told, so the next request reads the archive once more.
     release.clear()
     try:
-        assert machine.verify(_LIGHT) == {"status": "running"}
+        with _short_wait(monkeypatch):
+            assert machine.verify(_LIGHT) == {"status": "running"}
     finally:
         release.set()
     for thread in list(backups._CHECKING.values()):
@@ -393,9 +406,9 @@ def _slow_check(machine: _Machine, monkeypatch: pytest.MonkeyPatch) -> list[Path
         return _manifest()
 
     monkeypatch.setattr(runner, "verify_archive", slow)
-    monkeypatch.setattr(backups, "_VERIFY_SECONDS", 0.2)
     try:
-        assert machine.verify(_LIGHT) == {"status": "running"}
+        with _short_wait(monkeypatch):
+            assert machine.verify(_LIGHT) == {"status": "running"}
     finally:
         release.set()
     for thread in list(backups._CHECKING.values()):
