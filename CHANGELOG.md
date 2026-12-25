@@ -7,6 +7,12 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Fixed
+
+- **`THIRD-PARTY-NOTICES.txt` names six packages it left out**, with their licence texts: `cryptography`, `cffi` and `pycparser`, which come through an optional part of another package, and `packaging`, `pytest` and `setuptools`, parts of which the standalone programs take from the build environment. The programs themselves do not change.
+
 ## [2026.1225.00] - 2026-12-25
 
 ### Added

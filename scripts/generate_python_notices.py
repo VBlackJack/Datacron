@@ -15,17 +15,21 @@
 """Generate and verify deterministic third-party license notices.
 
 The notices file carries, for every runtime dependency of ``datacron`` locked in
-``uv.lock``, the full license text read from the installed distribution, plus the
-license texts of the native libraries that PyInstaller bundles with CPython.
+``uv.lock`` (including those reached through a requested extra) and for the locked
+build packages that PyInstaller partly freezes, the full license text read from the
+installed distribution, plus the license texts of the native libraries that
+PyInstaller bundles with CPython.
 
 Modes:
 
 * ``--refresh`` (default): rewrite the notices file. It needs the locked packages
-  installed at their locked versions, so it is meant to run on Windows, the
-  superset platform (pywin32 and colorama are Windows-only).
+  installed at their locked versions (``uv sync --frozen --extra build``), so it is
+  meant to run on Windows, the superset platform (pywin32 and colorama are
+  Windows-only).
 * ``--check``: needs no installed package and works on every OS. It verifies that
-  the committed file lists exactly the locked runtime closure (names and versions)
-  and the native-library section, with the committed override texts.
+  the committed file lists exactly the locked runtime closure plus those frozen
+  build packages (names and versions) and the native-library section, with the
+  committed override texts.
 """
 
 from __future__ import annotations
@@ -57,6 +61,13 @@ _LICENSE_NAME_RE: Final[re.Pattern[str]] = re.compile(
     r"^(LICEN[SC]E|COPYING|NOTICE)([-._].*)?$", re.IGNORECASE
 )
 _EMSCRIPTEN_ONLY_MARKER: Final[str] = "sys_platform == 'emscripten'"
+# Build-environment packages that PyInstaller partly freezes although no runtime
+# dependency requires them (measured in the 2026.1225.00 program). Optional imports
+# lead to them: python-ulid tries importlib_metadata and pydantic-settings tries tomli,
+# which PyInstaller takes from the copies vendored in setuptools, setuptools imports
+# packaging, and anyio imports _pytest.outcomes. Added by name only; one absent from the
+# lock cannot be frozen, because the build environment is synced from it, and is left out.
+_FROZEN_BUILD_PACKAGES: Final[tuple[str, ...]] = ("packaging", "pytest", "setuptools")
 _TYPOGRAPHIC_TO_ASCII: Final[dict[int, str]] = {
     0x2013: "-",
     0x2014: "-",
@@ -114,48 +125,100 @@ def _is_emscripten_only(marker: object) -> bool:
     return _EMSCRIPTEN_ONLY_MARKER in terms
 
 
-def _dependency_names(entry: dict[str, object]) -> list[str]:
-    deps = entry.get("dependencies", [])
+def _dependency_nodes(deps: object) -> list[tuple[str, str | None]]:
+    """Return the ``(package, extra)`` nodes that a list of dependency entries reaches.
+
+    Each entry yields the base node ``(name, None)`` plus one node per requested extra.
+    """
     if not isinstance(deps, list):
         return []
+    nodes: list[tuple[str, str | None]] = []
+    for dep in deps:
+        if not isinstance(dep, dict) or _is_emscripten_only(dep.get("marker")):
+            continue
+        name = dep.get("name")
+        if not isinstance(name, str):
+            continue
+        normalized = _normalize_name(name)
+        nodes.append((normalized, None))
+        extras = dep.get("extra", [])
+        if isinstance(extras, list):
+            nodes.extend(
+                (normalized, _normalize_name(extra)) for extra in extras if isinstance(extra, str)
+            )
+    return nodes
+
+
+def _node_dependencies(entry: dict[str, object], extra: str | None) -> list[tuple[str, str | None]]:
+    """Return the nodes required by a package itself, or by one of its extras."""
+    if extra is None:
+        return _dependency_nodes(entry.get("dependencies", []))
+    optional = entry.get("optional-dependencies", {})
+    if not isinstance(optional, dict):
+        return []
     return [
-        _normalize_name(dep["name"])
-        for dep in deps
-        if isinstance(dep, dict)
-        and isinstance(dep.get("name"), str)
-        and not _is_emscripten_only(dep.get("marker"))
+        node
+        for name, deps in optional.items()
+        if _normalize_name(name) == extra
+        for node in _dependency_nodes(deps)
+    ]
+
+
+def _locked_packages(lock_path: Path) -> dict[str, dict[str, object]]:
+    """Return the ``uv.lock`` package entries keyed by normalized name."""
+    data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    raw_packages = data.get("package", [])
+    return {
+        _normalize_name(entry["name"]): entry
+        for entry in raw_packages
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    }
+
+
+def _closure_keys(by_name: dict[str, dict[str, object]], lock_path: Path) -> set[str]:
+    """Return the normalized names of the runtime dependencies of ``datacron``."""
+    root = by_name.get("datacron")
+    if root is None:
+        raise RuntimeError(f"Package 'datacron' not found in {lock_path}")
+
+    visited: set[tuple[str, str | None]] = set()
+    queue = _node_dependencies(root, None)
+    while queue:
+        node = queue.pop()
+        name, extra = node
+        if node in visited or name == "datacron":
+            continue
+        entry = by_name.get(name)
+        if entry is None:
+            continue
+        visited.add(node)
+        queue.extend(_node_dependencies(entry, extra))
+    return {name for name, _extra in visited}
+
+
+def _name_version_pairs(
+    by_name: dict[str, dict[str, object]], keys: set[str]
+) -> list[tuple[str, str]]:
+    return [
+        (str(by_name[key].get("name", key)), str(by_name[key].get("version", "unknown")))
+        for key in sorted(keys)
     ]
 
 
 def _runtime_dependency_closure(lock_path: Path) -> list[tuple[str, str]]:
     """Return sorted ``(name, version)`` pairs for runtime dependencies of ``datacron``."""
-    data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
-    raw_packages = data.get("package", [])
-    by_name: dict[str, dict[str, object]] = {
-        _normalize_name(entry["name"]): entry
-        for entry in raw_packages
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
-    }
-    root = by_name.get("datacron")
-    if root is None:
-        raise RuntimeError(f"Package 'datacron' not found in {lock_path}")
+    by_name = _locked_packages(lock_path)
+    return _name_version_pairs(by_name, _closure_keys(by_name, lock_path))
 
-    visited: set[str] = set()
-    queue: list[str] = _dependency_names(root)
-    while queue:
-        current = queue.pop()
-        if current in visited or current == "datacron":
-            continue
-        entry = by_name.get(current)
-        if entry is None:
-            continue
-        visited.add(current)
-        queue.extend(dep for dep in _dependency_names(entry) if dep not in visited)
 
-    return [
-        (str(by_name[key].get("name", key)), str(by_name[key].get("version", "unknown")))
-        for key in sorted(visited)
-    ]
+def _shipped_packages(lock_path: Path) -> list[tuple[str, str]]:
+    """Return sorted ``(name, version)`` pairs for every package the notices must list.
+
+    This is the runtime closure plus the locked ``_FROZEN_BUILD_PACKAGES``.
+    """
+    by_name = _locked_packages(lock_path)
+    frozen = {name for name in _FROZEN_BUILD_PACKAGES if name in by_name}
+    return _name_version_pairs(by_name, _closure_keys(by_name, lock_path) | frozen)
 
 
 def _license_label(dist: importlib_metadata.Distribution) -> str:
@@ -234,7 +297,7 @@ def _render_package(name: str, version: str, overrides_dir: Path) -> str:
     except importlib_metadata.PackageNotFoundError as exc:
         raise NoticesError(
             f"Locked package {name} {version} is not installed; run --refresh in an "
-            "environment synced from uv.lock on Windows."
+            "environment synced on Windows with: uv sync --frozen --extra build"
         ) from exc
     if dist.version != version:
         raise NoticesError(
@@ -311,7 +374,7 @@ def render_notices(lock_path: Path, overrides_dir: Path) -> str:
     parts = [_render_header()]
     parts.extend(
         _render_package(name, version, overrides_dir)
-        for name, version in _runtime_dependency_closure(lock_path)
+        for name, version in _shipped_packages(lock_path)
     )
     parts.append(_render_native_section(overrides_dir))
     return "\n".join(parts).rstrip("\n") + "\n"
@@ -322,9 +385,7 @@ def check_notices(lock_path: Path, notices_path: Path, overrides_dir: Path) -> l
     if not notices_path.is_file():
         return [f"Missing notices file: {notices_path}"]
     text = notices_path.read_text(encoding="utf-8")
-    expected = {
-        _normalize_name(name): version for name, version in _runtime_dependency_closure(lock_path)
-    }
+    expected = {_normalize_name(name): version for name, version in _shipped_packages(lock_path)}
     committed = {_normalize_name(n): v for n, v in _PACKAGE_MARKER_RE.findall(text)}
     problems: list[str] = []
     for name in sorted(expected.keys() - committed.keys()):

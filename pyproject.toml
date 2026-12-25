@@ -15,7 +15,7 @@
 [build-system]
 # The component that actually produces the bytes uploaded to PyPI was the one
 # moving part of the release with no ceiling: uv, every GitHub Action, the
-# publisher and all 74 runtime packages are pinned, while the build backend was
+# publisher and every package in uv.lock are pinned, while the build backend was
 # resolved fresh at release time. The ceiling is a major version, not an exact
 # pin, so a patch release is still picked up; uv enforces the same bound during
 # the build below.
