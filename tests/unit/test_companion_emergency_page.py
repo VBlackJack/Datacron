@@ -107,7 +107,7 @@ def _page(tmp_path: Path, language: str, scenario: str) -> dict[str, Any]:
 
 def test_the_card_is_in_the_page_before_any_state_and_is_named_for_a_screen_reader() -> None:
     html = render_companion_html("t", i18n=companion_i18n_bundle("en"), nonce="n")
-    card = html[html.index('id="emergency-card"') : html.index('id="backup-card"')]
+    card = html[html.index('id="emergency-card"') : html.index('id="restore-card"')]
 
     assert '<div class="card" id="emergency-card">' in html
     assert 'aria-controls="emergency-view" data-i18n="emergency.open"' in card

@@ -294,6 +294,17 @@ input:disabled, textarea:disabled, select:disabled {
 #emergency-bar { width: 100%; }
 #emergency-missing { padding-left: 20px; }
 #emergency-now:empty, #emergency-stalled:empty, #emergency-error:empty { position: absolute; }
+#restore-card { overflow-wrap: anywhere; }
+#restore-view, #restore-form, #restore-facts, #restore-copy-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#restore-copies { border: 0; padding: 0; min-width: 0; }
+#restore-copy-rows { align-items: flex-start; gap: 4px; }
+#restore-bar { width: 100%; }
+#restore-now:empty, #restore-error:empty { position: absolute; }
+#restore-title:focus-visible, #restore-now:focus-visible,
 #emergency-title:focus-visible, #emergency-now:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -486,6 +497,11 @@ _HTML_BODY: Final[str] = """
           <span id="home-status-badge" class="badge" hidden></span>
         </div>
         <p class="verdict" id="home-verdict" tabindex="-1"></p>
+        <div class="row" id="home-restore" hidden>
+          <p data-i18n="restore.question"></p>
+          <button type="button" class="btn" id="home-cta-restore" data-always="1"
+            data-i18n="restore.open"></button>
+        </div>
         <div class="row next-steps">
           <button class="btn" id="home-cta-retry" data-i18n="app.retry" hidden></button>
           <button class="btn" id="home-cta-vaults" data-i18n="home.cta_configure"></button>
@@ -565,6 +581,64 @@ _HTML_BODY: Final[str] = """
               data-i18n="emergency.again" hidden></button>
             <button type="button" class="btn" id="btn-emergency-close" data-always="1"
               data-i18n="emergency.close" hidden></button>
+          </div>
+        </div>
+      </div>
+      <div class="card" id="restore-card">
+        <h2 data-i18n="restore.title"></h2>
+        <p class="hint" data-i18n="restore.intro"></p>
+        <div class="row">
+          <button type="button" class="btn" id="btn-restore-open" data-always="1"
+            aria-expanded="false"
+            aria-controls="restore-view" data-i18n="restore.open"></button>
+        </div>
+        <p id="restore-read-only" data-i18n="restore.read_only" hidden></p>
+        <p class="hint" id="why-restore" hidden></p>
+        <div id="restore-view" hidden>
+          <h3 id="restore-title" tabindex="-1"></h3>
+          <p id="restore-now" class="verdict" role="status" tabindex="-1"></p>
+          <p id="restore-error" class="field-error" role="alert"></p>
+          <progress id="restore-bar" role="progressbar" aria-labelledby="restore-now"
+            hidden></progress>
+          <p id="restore-amount" hidden></p>
+          <div id="restore-facts" hidden></div>
+          <details id="restore-detail" hidden>
+            <summary data-i18n="backups.details"></summary>
+            <p id="restore-detail-text"></p>
+          </details>
+          <div id="restore-form" hidden>
+            <fieldset id="restore-copies" hidden>
+              <legend data-i18n="restore.legend"></legend>
+              <div id="restore-copy-rows"></div>
+            </fieldset>
+            <p class="hint" id="restore-slow" hidden></p>
+            <div>
+              <label for="inp-restore-path" data-i18n="restore.path_label"></label>
+              <input type="text" id="inp-restore-path" aria-describedby="restore-path-hint" />
+              <p class="hint" id="restore-path-hint"></p>
+            </div>
+            <div>
+              <label for="inp-restore-target" data-i18n="restore.target_label"></label>
+              <input type="text" id="inp-restore-target"
+                aria-describedby="restore-target-hint" />
+              <p class="hint" id="restore-target-hint"></p>
+            </div>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-primary" id="btn-restore-start" data-always="1"
+              data-i18n="restore.start" hidden></button>
+            <button type="button" class="btn btn-primary" id="btn-restore-use" data-always="1"
+              data-i18n="restore.use" hidden></button>
+            <button type="button" class="btn" id="btn-restore-mcp" data-always="1"
+              data-i18n="mcp.open_page" hidden></button>
+            <button type="button" class="btn" id="btn-restore-stop" data-always="1"
+              hidden></button>
+            <button type="button" class="btn" id="btn-restore-other" data-always="1"
+              data-i18n="restore.other" hidden></button>
+            <button type="button" class="btn" id="btn-restore-again" data-always="1"
+              data-i18n="restore.again" hidden></button>
+            <button type="button" class="btn" id="btn-restore-close" data-always="1"
+              data-i18n="restore.close" hidden></button>
           </div>
         </div>
       </div>
@@ -674,6 +748,8 @@ _HTML_BODY: Final[str] = """
             <p id="backup-verify-detail"></p>
           </details>
           <p id="backup-restore-choice" hidden></p>
+          <details id="backup-restore-line" hidden>
+          <summary data-i18n="restore.command_line"></summary>
           <p class="hint" id="backup-restore-hint" hidden></p>
           <p class="mono-box" id="backup-restore-command" hidden></p>
           <div class="row">
@@ -682,8 +758,9 @@ _HTML_BODY: Final[str] = """
               aria-label="" hidden></button>
           </div>
           <p class="hint" id="backup-restore-where" data-i18n="home.backup_where" hidden></p>
+          </details>
         </div>
-        <p class="hint" data-i18n="home.backup_cli_only"></p>
+        <p class="hint" id="backup-restore-way"></p>
         <p><a class="link" id="backup-help-link" target="_blank" rel="noopener noreferrer"
           data-i18n="home.backup_help_link"></a></p>
       </div>
@@ -1377,7 +1454,8 @@ const READ_ONLY_REASON_KEY = "app.disabled_read_only";
 // Where the way out of read-only mode is written, each beside the buttons it locks.
 const READ_ONLY_WHY_IDS = [
   "banner-read-only-way", "why-home", "why-backup", "why-backup-verify", "why-vaults",
-  "why-migrate", "why-compaction", "why-inbox", "why-settings", "why-emergency"
+  "why-migrate", "why-compaction", "why-inbox", "why-settings", "why-emergency",
+  "why-restore"
 ];
 const PREVIEW_REQUIRED_REASON_KEY = "app.disabled_preview_required";
 const BACKSLASH = "\\\\";
@@ -2677,6 +2755,7 @@ function renderHome(state) {
   renderVerdict(state, status);
   renderVaultsIndexDamage(state);
   renderGuide(state);
+  renderHomeRestore(state);
   renderReviewCount();
   renderFolderBanner(rdy);
   renderAssistantLines(state, status.covers);
@@ -5827,6 +5906,10 @@ function renderBackupList() {
   const none = Boolean(list && list.last && !list.offered && list.newer);
   const hint = document.getElementById("backup-restore-hint");
   hint.hidden = !(list && list.last);
+  const line = document.getElementById("backup-restore-line");
+  line.hidden = hint.hidden;
+  // With no command, why there is none is not left under a closed line.
+  if (none) line.open = true;
   const hintKey = !restore ? "backups.restore_hidden"
     : (restore.separate_memory ? "backups.restore_hint_two" : "backups.restore_hint");
   if (none) {
@@ -6013,7 +6096,7 @@ function emergencyText(key, params) {
   return formatText(i18nText(key), params || {});
 }
 
-function emergencyError(err) {
+function panelError(err) {
   return err && err.status ? err.message : i18nText("app.no_answer");
 }
 
@@ -6023,14 +6106,14 @@ function sayLine(id, text) {
   if (line.textContent !== text) line.textContent = text;
 }
 
-function emergencyShow(id, shown) {
+function showIf(id, shown) {
   document.getElementById(id).hidden = !shown;
 }
 
-function emergencyLines(id, lines) {
+function showLines(id, lines, tag) {
   const box = document.getElementById(id);
   box.replaceChildren(...lines.map((text) => {
-    const line = document.createElement(id === "emergency-missing" ? "li" : "p");
+    const line = document.createElement(tag || "p");
     line.textContent = text;
     return line;
   }));
@@ -6060,29 +6143,22 @@ function diskRowText(disk) {
 }
 
 // Drawn again only when a row changes: a radio that holds the focus is left alone.
-function renderEmergencyDisks(shown) {
-  const disks = shown ? listedDisks() : [];
-  emergencyShow("emergency-disks", Boolean(disks.length));
-  const chosen = chosenDisk();
-  const drawn = JSON.stringify(disks.map((disk) => [disk.id, diskRowText(disk)]));
-  const box = document.getElementById("emergency-disk-rows");
-  if (drawn !== EMERGENCY.drawn) {
-    EMERGENCY.drawn = drawn;
-    box.replaceChildren(...disks.map((disk) => {
+function drawRadios(view, boxId, group, rows, chosen, pick) {
+  const drawn = JSON.stringify(rows.map((row) => [row.value, row.text, row.disabled]));
+  const box = document.getElementById(boxId);
+  if (drawn !== view.drawn) {
+    view.drawn = drawn;
+    box.replaceChildren(...rows.map((row) => {
       const label = document.createElement("label");
       label.className = "check-row";
       const radio = document.createElement("input");
       radio.type = "radio";
-      radio.name = "emergency-disk";
-      radio.value = disk.id;
-      radio.disabled = Boolean(disk.refused);
-      radio.addEventListener("change", () => {
-        EMERGENCY.picked = disk.id;
-        EMERGENCY.error = "";
-        renderEmergency();
-      });
+      radio.name = group;
+      radio.value = row.value;
+      radio.disabled = row.disabled;
+      radio.addEventListener("change", () => pick(row.value));
       const text = document.createElement("span");
-      text.textContent = diskRowText(disk);
+      text.textContent = row.text;
       label.appendChild(radio);
       label.appendChild(text);
       return label;
@@ -6091,6 +6167,19 @@ function renderEmergencyDisks(shown) {
   Array.from(box.children || []).forEach((label) => {
     label.children[0].checked = label.children[0].value === chosen;
   });
+}
+
+function renderEmergencyDisks(shown) {
+  const disks = shown ? listedDisks() : [];
+  showIf("emergency-disks", Boolean(disks.length));
+  drawRadios(EMERGENCY, "emergency-disk-rows", "emergency-disk",
+    disks.map((disk) =>
+      ({ value: disk.id, text: diskRowText(disk), disabled: Boolean(disk.refused) })),
+    chosenDisk(), (id) => {
+      EMERGENCY.picked = id;
+      EMERGENCY.error = "";
+      renderEmergency();
+    });
 }
 
 // Only these may pass for the stick or disk that was plugged in.
@@ -6284,8 +6373,8 @@ function renderEmergency() {
   const open = document.getElementById("btn-emergency-open");
   open.hidden = readOnly || shown;
   open.setAttribute("aria-expanded", shown ? "true" : "false");
-  emergencyShow("emergency-read-only", readOnly && !job);
-  emergencyShow("emergency-view", shown);
+  showIf("emergency-read-only", readOnly && !job);
+  showIf("emergency-view", shown);
   const looking = choosing && !EMERGENCY.error &&
     (!EMERGENCY.disks || (look.looking && !removableDisks().length));
   const none = choosing && !looking && EMERGENCY.disks && !look.blocked &&
@@ -6315,10 +6404,10 @@ function renderEmergency() {
   sayLine("emergency-stalled",
     running && !lost && job.stalled_seconds ? i18nText("emergency.stalled") : "");
   sayLine("emergency-error", EMERGENCY.error);
-  emergencyShow("emergency-bar", running && !lost);
+  showIf("emergency-bar", running && !lost);
   const amount = running && !lost ? emergencyProgress(job) : "";
   document.getElementById("emergency-amount").textContent = amount;
-  emergencyShow("emergency-amount", Boolean(amount));
+  showIf("emergency-amount", Boolean(amount));
   renderEmergencyDisks(choosing && !look.blocked);
   let facts = [];
   if (running) {
@@ -6334,32 +6423,32 @@ function renderEmergency() {
   } else if (choosing && !looking) {
     facts = emergencyChoiceFacts();
   }
-  emergencyLines("emergency-facts", facts);
+  showLines("emergency-facts", facts);
   setLine("emergency-typed", none && !look.blocked && typedFolderOffered()
     ? i18nText("emergency.typed_folder") : "");
   const missing = ended && job.status === "done" ? emergencyMissing(job) : [];
   setLine("emergency-missing-title",
     missing.length ? pluralText("emergency.missing", job.missing_total, {}) : "");
-  emergencyLines("emergency-missing", missing);
+  showLines("emergency-missing", missing, "li");
   const blocked = choosing && look.blocked ? look.detail || "" : "";
   const detail = ended ? job.detail || "" : blocked;
   // The sentence of another failure names its cause already.
-  emergencyShow("emergency-detail", Boolean(detail) && (!ended || job.status === "done" ||
+  showIf("emergency-detail", Boolean(detail) && (!ended || job.status === "done" ||
     ["disk", "other"].includes(job.reason)));
   document.getElementById("emergency-detail-text").textContent = detail;
   const start = document.getElementById("btn-emergency-start");
   start.hidden = !(choosing && !look.blocked && listedDisks().length);
   start.disabled = EMERGENCY.starting || !chosenDisk();
-  emergencyShow("btn-emergency-again",
+  showIf("btn-emergency-again",
     (choosing && Boolean(EMERGENCY.disks || EMERGENCY.error)) || (running && EMERGENCY.lost));
   const stop = document.getElementById("btn-emergency-stop");
   stop.hidden = !(running && !lost && (job.can_stop || job.stopping));
   stop.disabled = running && (job.stopping || EMERGENCY.stopping);
   stop.textContent = i18nText(stop.disabled ? "emergency.cancelling" : "emergency.cancel");
-  emergencyShow("btn-emergency-retry", ended && job.status !== "done");
-  emergencyShow("btn-emergency-folders", choosing &&
+  showIf("btn-emergency-retry", ended && job.status !== "done");
+  showIf("btn-emergency-folders", choosing &&
     ["profile_damaged", "no_vault", "folders_missing"].includes(look.blocked));
-  emergencyShow("btn-emergency-close", shown && !running);
+  showIf("btn-emergency-close", shown && !running);
 }
 
 async function measureEmergency(asked) {
@@ -6404,7 +6493,7 @@ async function lookForDisks(kept) {
     }
   } catch (err) {
     if (asked !== EMERGENCY.asked) return;
-    EMERGENCY.error = emergencyError(err);
+    EMERGENCY.error = panelError(err);
     renderEmergency();
   }
 }
@@ -6416,52 +6505,77 @@ function adoptEmergencyJob(job) {
   if (job.status === "running") followEmergency();
 }
 
-function emergencyHoldsFocus() {
-  return document.getElementById("emergency-card").contains(document.activeElement);
+function cardHoldsFocus(id) {
+  return document.getElementById(id).contains(document.activeElement);
 }
 
 // The end is said wherever the person is; the focus moves only if it was in the card.
-async function announceEmergencyEnd(inside) {
-  if (inside) document.getElementById("emergency-now").focus();
+async function announceEnd(view, inside, nowId, outcome) {
+  if (inside) document.getElementById(nowId).focus();
   while (BUSY) await backupPause();
-  if (!EMERGENCY.job || EMERGENCY.job.status === "running") return;
-  const [text, kind] = emergencyOutcome(EMERGENCY.job);
+  if (!view.job || view.job.status === "running") return;
+  const [text, kind] = outcome(view.job);
   setStatus(text, kind);
 }
 
-async function followEmergency() {
-  if (EMERGENCY.following) return;
-  EMERGENCY.following = true;
-  EMERGENCY.lost = false;
+// Ask where the job is until it ends, or until the panel stops answering.
+async function followJob(view, options) {
+  if (view.following) return;
+  view.following = true;
+  view.lost = false;
   let failures = 0;
   let inside = false;
-  while (EMERGENCY.job && EMERGENCY.job.status === "running") {
-    await emergencyPause();
+  while (view.job && view.job.status === "running") {
+    await options.pause();
     let answer = null;
     try {
-      answer = await apiCall("/api/emergency/progress", "GET", null, true);
+      answer = await apiCall(options.path, "GET", null, true);
       failures = 0;
-      EMERGENCY.error = "";
+      view.error = "";
     } catch (err) {
       failures += 1;
-      EMERGENCY.error = emergencyError(err);
+      view.error = panelError(err);
     }
-    if (!EMERGENCY.job) break;
-    inside = emergencyHoldsFocus();
+    if (!view.job) break;
+    inside = cardHoldsFocus(options.card);
     if (answer && answer.status === "none") {
-      EMERGENCY.job = null;
-      EMERGENCY.open = false;
+      view.job = null;
+      view.open = false;
     } else if (answer) {
-      EMERGENCY.job = answer;
+      view.job = answer;
     }
-    EMERGENCY.lost = failures >= EMERGENCY_LOST_AFTER;
-    renderEmergency();
-    if (EMERGENCY.lost) break;
+    view.lost = failures >= EMERGENCY_LOST_AFTER;
+    options.render();
+    if (view.lost) break;
   }
-  EMERGENCY.following = false;
-  if (EMERGENCY.job && EMERGENCY.job.status !== "running") {
-    await announceEmergencyEnd(inside);
+  view.following = false;
+  if (view.job && view.job.status !== "running") await options.ended(inside);
+}
+
+// An ended job is forgotten by the panel too; a running one stays and is shown.
+async function dropJob(view, path, adopt, render) {
+  if (!view.job) return true;
+  try {
+    const answer = await apiCall(path, "POST", {}, true);
+    if (answer.status !== "none") {
+      adopt(answer);
+      return false;
+    }
+  } catch (err) {
+    view.error = panelError(err);
+    render();
+    return false;
   }
+  return true;
+}
+
+async function announceEmergencyEnd(inside) {
+  await announceEnd(EMERGENCY, inside, "emergency-now", emergencyOutcome);
+}
+
+function followEmergency() {
+  return followJob(EMERGENCY, { path: "/api/emergency/progress", card: "emergency-card",
+    pause: emergencyPause, render: renderEmergency, ended: announceEmergencyEnd });
 }
 
 async function startEmergency() {
@@ -6480,9 +6594,9 @@ async function startEmergency() {
       await lookForDisks();
     } else if (["disk_left", "profile_damaged", "no_vault", "folders_missing"]
       .includes(err.code)) {
-      await lookForDisks(emergencyError(err));
+      await lookForDisks(panelError(err));
     } else {
-      EMERGENCY.error = emergencyError(err);
+      EMERGENCY.error = panelError(err);
       renderEmergency();
     }
     // The button lost the focus while it was disabled.
@@ -6512,7 +6626,7 @@ async function stopEmergency() {
     // The end is left to the loop that follows the copy: it announces it.
     if (answer.status === "running") EMERGENCY.job = answer;
   } catch (err) {
-    EMERGENCY.error = emergencyError(err);
+    EMERGENCY.error = panelError(err);
   }
   EMERGENCY.stopping = false;
   renderEmergency();
@@ -6525,21 +6639,8 @@ function forgetEmergency() {
   EMERGENCY.error = "";
 }
 
-// An ended copy is forgotten by the panel too; a running one stays and is shown.
-async function dropEmergencyJob() {
-  if (!EMERGENCY.job) return true;
-  try {
-    const answer = await apiCall("/api/emergency/close", "POST", {}, true);
-    if (answer.status !== "none") {
-      adoptEmergencyJob(answer);
-      return false;
-    }
-  } catch (err) {
-    EMERGENCY.error = emergencyError(err);
-    renderEmergency();
-    return false;
-  }
-  return true;
+function dropEmergencyJob() {
+  return dropJob(EMERGENCY, "/api/emergency/close", adoptEmergencyJob, renderEmergency);
 }
 
 async function closeEmergency() {
@@ -6575,6 +6676,564 @@ function wireEmergency() {
   });
   on("btn-emergency-folders", () => activateTab("vaults", true));
   renderEmergency();
+}
+
+// Getting the notes back from a copy. As the emergency copy, it is in the page whatever
+// the state answers and works while another action runs; only the save of the folders
+// is an action of the page.
+let RESTORE_POLL_MS = 1000;
+const RESTORE = {
+  open: false, look: null, pending: null, also: "", asked: 0, picked: null, job: null,
+  used: null, skipWaiting: false, targetTouched: false, error: "", starting: false,
+  stopping: false, saving: false, following: false, lost: false, drawn: ""
+};
+const restorePause = () => new Promise((resolve) => setTimeout(resolve, RESTORE_POLL_MS));
+const RESTORE_STEPS = {
+  preparing: "restore.step_preparing", checking: "restore.step_checking",
+  writing: "restore.step_writing", finishing: "restore.step_finishing"
+};
+const RESTORE_TITLES = {
+  choose: "restore.choose_title", running: "restore.running_title",
+  done: "restore.end_title", waiting: "restore.end_title", used: "restore.used_title",
+  ended: "restore.failed_title"
+};
+const RESTORE_KINDS = {
+  copy: "restore.row_copy", backup: "restore.row_backup", other: "restore.row_copy"
+};
+const RESTORE_REASONS = {
+  gone: "restore.fail_gone", online: "restore.fail_online", foreign: "restore.fail_foreign",
+  target: "restore.fail_target", other: "restore.fail_other"
+};
+
+// The panel is on this computer: its browser says which system it is.
+function onWindows() {
+  return typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent || "");
+}
+
+function restoreText(key, params) {
+  return formatText(i18nText(key), params || {});
+}
+
+function restoreField(id) {
+  return document.getElementById(id).value.trim();
+}
+
+function restoreWaiting() {
+  return (!RESTORE.skipWaiting && RESTORE.look && RESTORE.look.waiting) || null;
+}
+
+function restoreStage() {
+  if (RESTORE.used) return "used";
+  const job = RESTORE.job;
+  if (job && job.status === "running") return "running";
+  if (job) return job.status === "done" ? "done" : "ended";
+  return restoreWaiting() ? "waiting" : "choose";
+}
+
+function restoreChosen() {
+  const usable = ((RESTORE.look || {}).copies || []).filter((row) => row.state === "ok");
+  const has = (path) => usable.some((row) => row.path === path);
+  if (has(RESTORE.picked)) return RESTORE.picked;
+  const offered = (RESTORE.look || {}).chosen;
+  return has(offered) ? offered : null;
+}
+
+// One sentence on why a row cannot be chosen, and the way on.
+function restoreRowWay(row) {
+  const ways = [];
+  if (row.state === "newer") {
+    ways.push(row.installer
+      ? restoreText("restore.row_newer_installer", { installer: row.installer })
+      : restoreText("restore.row_newer", { url: RELEASES_URL }));
+  } else if (row.state === "damaged") {
+    ways.push(i18nText(row.unreadable ? "restore.row_unreadable" : "restore.row_damaged"));
+    if (!row.explorer_opens) ways.push(i18nText("restore.row_other_program"));
+  } else if (row.state === "plain") {
+    ways.push(restoreText("restore.row_plain_way",
+      { page: i18nText("nav.vaults"), settings: i18nText("nav.settings") }));
+  } else if (row.state === "online") {
+    ways.push(i18nText("restore.row_online"));
+  } else if (row.state === "foreign") {
+    ways.push(i18nText("restore.row_foreign"));
+  }
+  return ways;
+}
+
+function restoreRowText(row) {
+  const words = { name: row.name, place: row.disk || row.folder,
+    date: row.created ? formatWhen(row.created) : "" };
+  const dated = words.date && RESTORE_KINDS[row.kind];
+  const parts = [row.kind === "plain" ? restoreText("restore.row_plain", words)
+    : restoreText(dated || "restore.row_undated", words)];
+  if (row.missing) {
+    parts.push(pluralText("restore.row_missing", row.missing, {}));
+  } else if (row.incomplete) {
+    parts.push(i18nText("restore.row_incomplete"));
+  }
+  if (row.own_notes === false) parts.push(i18nText("restore.row_memory_only"));
+  return parts.concat(restoreRowWay(row)).join(" ");
+}
+
+function restoreNames(part) {
+  const names = part.names.join(", ");
+  const more = part.count - part.names.length;
+  return more > 0 ? names + ". " + pluralText("emergency.missing_more", more, {}) : names;
+}
+
+// Before anything is used: the two folders, and what the copy could not give back.
+function restoreEndFacts(result) {
+  const facts = [];
+  if (result.memory) facts.push(i18nText("restore.two_folders"));
+  const missing = result.missing;
+  if (missing && missing.count) {
+    facts.push(pluralText("restore.missing", missing.count, { names: restoreNames(missing) }));
+  }
+  const renamed = result.renamed;
+  if (renamed && renamed.count) {
+    facts.push(pluralText("restore.renamed", renamed.count, { names: restoreNames(renamed) }));
+  }
+  if (result.too_long) facts.push(pluralText("restore.too_long", result.too_long, {}));
+  if (result.aside) {
+    facts.push(restoreText(onWindows() ? "restore.aside_windows" : "restore.aside",
+      { file: result.aside }));
+  }
+  facts.push(restoreText("restore.use_hint", { button: i18nText("restore.use") }));
+  return facts;
+}
+
+// What to do next, then what else is true of this failure.
+function restoreFailure(job) {
+  const params = job.params || {};
+  const facts = [];
+  let now = "";
+  if (job.reason === "room") {
+    now = params.filled ? restoreText("restore.fail_filled", params)
+      : restoreText("restore.fail_room", { folder: params.folder,
+        needed: archiveSize(params.needed), free: archiveSize(params.free) });
+  } else if (job.reason === "newer") {
+    now = restoreText(params.installer ? "restore.fail_newer_installer" : "restore.fail_newer",
+      params);
+  } else if (job.reason === "damaged") {
+    now = restoreText(params.unreadable ? "restore.fail_unreadable" : "restore.fail_damaged",
+      params);
+    if (params.file) facts.push(restoreText("restore.damaged_file", params));
+    if (!params.explorer_opens) {
+      facts.push(i18nText("restore.damaged_program"));
+    } else if (!params.unreadable) {
+      facts.push(i18nText("restore.damaged_open"));
+    }
+  } else if (job.reason === "plain") {
+    now = restoreText("restore.fail_plain", { path: params.path, target: params.target,
+      folders: (params.folders || []).join(", "), page: i18nText("nav.vaults") });
+    facts.push(restoreText("restore.plain_settings", { page: i18nText("nav.settings") }));
+  } else {
+    now = restoreText(RESTORE_REASONS[job.reason] || "restore.fail_other", params);
+    if (params.allowed) {
+      facts.push(restoreText("restore.allowed", { paths: params.allowed.join(", ") }));
+    }
+  }
+  return { now: now, facts: facts };
+}
+
+// The first line of an ended restore, and how the status bar says it.
+function restoreOutcome(job) {
+  if (job.status === "done") {
+    return [pluralText("restore.done", job.result.files, { folder: job.result.folder }), false];
+  }
+  if (job.status === "stopped") return [i18nText("restore.stopped"), false];
+  return [restoreFailure(job).now, true];
+}
+
+function restoreEndedFacts(job) {
+  const facts = job.status === "failed" ? restoreFailure(job).facts : [];
+  facts.push(i18nText("restore.nothing_changed"));
+  if (job.left) facts.push(restoreText("restore.left", { folder: job.left }));
+  return facts;
+}
+
+function restoreRunningFacts() {
+  return [i18nText("restore.keep_open"),
+    i18nText(onWindows() ? "restore.page_closed_windows" : "restore.page_closed")];
+}
+
+// The two passes each go through every file: the files are counted within one.
+function restoreAmount(job) {
+  const files = job.total / 2;
+  if (!files || !["checking", "writing"].includes(job.step)) return "";
+  const done = job.step === "writing" ? job.done - files : job.done;
+  return restoreText("restore.amount",
+    { done: Math.min(files, Math.max(0, done)), total: files });
+}
+
+function restoreBar(job) {
+  const bar = document.getElementById("restore-bar");
+  [["max", "aria-valuemax", job.total], ["value", "aria-valuenow", job.done]]
+    .forEach(([name, aria, value]) => {
+      if (job.total) {
+        bar.setAttribute(name, value);
+        bar.setAttribute(aria, value);
+      } else {
+        bar.removeAttribute(name);
+        bar.removeAttribute(aria);
+      }
+    });
+}
+
+// Said aloud once the look has ended: what was found, or what to do.
+function restoreFound() {
+  const look = RESTORE.look;
+  if (!look) return RESTORE.error ? "" : i18nText("restore.looking");
+  const count = look.copies.length;
+  if (!count) return i18nText(look.looking ? "restore.slow" : "restore.none");
+  if (!look.copies.some((row) => row.state === "ok")) return i18nText("restore.none_usable");
+  return restoreChosen() ? pluralText("restore.found_chosen", count, {})
+    : pluralText("restore.found", count, {});
+}
+
+function restoreSearchFacts() {
+  return APP_STATE && configuredAssistants(APP_STATE.mcp_targets) === 0
+    ? [restoreText("restore.connect", { page: i18nText("nav.mcp") })] : [];
+}
+
+function renderRestoreForm(shown) {
+  const look = RESTORE.look;
+  const copies = shown && look ? look.copies : [];
+  showIf("restore-form", shown && Boolean(look));
+  showIf("restore-copies", Boolean(copies.length));
+  drawRadios(RESTORE, "restore-copy-rows", "restore-copy",
+    copies.map((row) => ({ value: row.path, text: restoreRowText(row),
+      disabled: row.state !== "ok" })),
+    restoreChosen(), (path) => {
+      RESTORE.picked = path;
+      renderRestore();
+    });
+  setLine("restore-slow", look && look.looking && look.copies.length
+    ? i18nText("restore.slow") : "");
+  document.getElementById("restore-path-hint").textContent =
+    i18nText(onWindows() ? "restore.path_hint_windows" : "restore.path_hint");
+  const field = document.getElementById("inp-restore-target");
+  if (look && !RESTORE.targetTouched) field.value = look.target;
+  document.getElementById("restore-target-hint").textContent = i18nText(
+    look && !look.target && !RESTORE.targetTouched
+      ? "restore.target_none" : "restore.target_hint");
+}
+
+function renderRestore() {
+  const job = RESTORE.job;
+  const look = RESTORE.look || {};
+  const stage = restoreStage();
+  const readOnly = Boolean(APP_STATE && APP_STATE.read_only) || look.blocked === "read_only";
+  const shown = RESTORE.open &&
+    (Boolean(job) || stage === "used" || !(APP_STATE && APP_STATE.read_only));
+  const open = document.getElementById("btn-restore-open");
+  open.hidden = readOnly || shown;
+  open.setAttribute("aria-expanded", shown ? "true" : "false");
+  showIf("restore-read-only", readOnly && !job && stage !== "used");
+  showIf("restore-view", shown);
+  const running = stage === "running";
+  const lost = running && RESTORE.lost;
+  const choosing = shown && !readOnly && (stage === "choose" || stage === "ended");
+  const typed = restoreField("inp-restore-path");
+  setLine("restore-title", i18nText(RESTORE_TITLES[stage]));
+  let now = "";
+  let facts = [];
+  let detail = "";
+  if (lost) {
+    now = i18nText("restore.lost");
+  } else if (running) {
+    now = i18nText(RESTORE_STEPS[job.step]);
+    facts = restoreRunningFacts();
+  } else if (stage === "done") {
+    now = restoreOutcome(job)[0];
+    facts = restoreEndFacts(job.result);
+  } else if (stage === "waiting") {
+    now = restoreText("restore.waiting", { folder: restoreWaiting().folder,
+      date: formatWhen(look.waiting_date) });
+    facts = restoreEndFacts(restoreWaiting());
+  } else if (stage === "used") {
+    now = RESTORE.used.now;
+    facts = restoreSearchFacts();
+    detail = RESTORE.used.detail;
+  } else if (stage === "ended") {
+    now = restoreOutcome(job)[0];
+    facts = restoreEndedFacts(job);
+    detail = (job.params || {}).detail || "";
+  } else {
+    now = restoreFound();
+    if (RESTORE.look && !look.copies.length && !look.looking && onWindows()) {
+      facts = [i18nText("restore.none_locked")];
+    }
+  }
+  sayLine("restore-now", now);
+  const nothingThere = choosing && look.also && look.also.kind === "missing" &&
+    typed === RESTORE.also;
+  sayLine("restore-error", RESTORE.error ||
+    (nothingThere ? restoreText("restore.also_missing", { path: look.also.path }) : ""));
+  showIf("restore-bar", running && !lost);
+  if (running) restoreBar(job);
+  const amount = running && !lost ? restoreAmount(job) : "";
+  setLine("restore-amount", amount);
+  showLines("restore-facts", facts);
+  showIf("restore-detail", Boolean(detail));
+  document.getElementById("restore-detail-text").textContent = detail;
+  renderRestoreForm(choosing);
+  const start = document.getElementById("btn-restore-start");
+  start.hidden = !(choosing && RESTORE.look);
+  start.disabled = RESTORE.starting || !restoreField("inp-restore-target") ||
+    (!restoreChosen() && typed === RESTORE.also);
+  const use = document.getElementById("btn-restore-use");
+  use.hidden = !(shown && !readOnly && (stage === "done" || stage === "waiting"));
+  use.disabled = RESTORE.saving;
+  showIf("btn-restore-mcp", stage === "used" && Boolean(restoreSearchFacts().length));
+  const stop = document.getElementById("btn-restore-stop");
+  stop.hidden = !(running && !lost && (job.can_stop || job.stopping));
+  stop.disabled = running && (job.stopping || RESTORE.stopping);
+  stop.textContent = i18nText(stop.disabled ? "restore.cancelling" : "restore.cancel");
+  showIf("btn-restore-other", stage === "waiting");
+  showIf("btn-restore-again", (choosing && Boolean(RESTORE.look || RESTORE.error)) || lost);
+  showIf("btn-restore-close", shown && !running && !RESTORE.saving);
+}
+
+// What was typed is looked at too. A later look makes an earlier answer stale.
+function lookForCopies() {
+  const asked = ++RESTORE.asked;
+  const typed = restoreField("inp-restore-path");
+  RESTORE.also = typed;
+  RESTORE.picked = null;
+  RESTORE.error = "";
+  const pending = (async () => {
+    try {
+      const answer = await apiCall("/api/restore/look", "POST",
+        typed ? { also: typed } : {}, true);
+      if (asked !== RESTORE.asked) return;
+      RESTORE.look = answer;
+      if (answer.job && !RESTORE.job) adoptRestoreJob(answer.job);
+    } catch (err) {
+      if (asked !== RESTORE.asked) return;
+      RESTORE.error = panelError(err);
+    }
+    RESTORE.pending = null;
+    renderRestore();
+  })();
+  RESTORE.pending = pending;
+  renderRestore();
+  return pending;
+}
+
+function adoptRestoreJob(job) {
+  RESTORE.job = job;
+  RESTORE.open = true;
+  RESTORE.used = null;
+  renderRestore();
+  if (job.status === "running") followRestore();
+  else lookAfterFailure();
+}
+
+// After a failure another copy is chosen here, without starting over.
+function lookAfterFailure() {
+  const job = RESTORE.job;
+  if (job && job.status !== "done" && !RESTORE.look && !RESTORE.pending) lookForCopies();
+}
+
+async function announceRestoreEnd(inside) {
+  lookAfterFailure();
+  await announceEnd(RESTORE, inside, "restore-title", restoreOutcome);
+}
+
+function followRestore() {
+  return followJob(RESTORE, { path: "/api/restore/progress", card: "restore-card",
+    pause: restorePause, render: renderRestore, ended: announceRestoreEnd });
+}
+
+// Another copy or restore holds the panel: say which, and where it is seen.
+async function showRunningJob(refusal) {
+  try {
+    const restore = await apiCall("/api/restore/progress", "GET", null, true);
+    if (restore.status === "running") {
+      adoptRestoreJob(restore);
+      return;
+    }
+    RESTORE.error = refusal + " " +
+      restoreText("restore.busy_copy", { card: i18nText("emergency.title") });
+    const copy = await apiCall("/api/emergency/progress", "GET", null, true);
+    if (copy.status === "running") adoptEmergencyJob(copy);
+  } catch (err) {
+    RESTORE.error = panelError(err);
+  }
+  renderRestore();
+}
+
+// Whether the copy to start is known. A path just typed is looked at first: a folder
+// then shows its copies and waits for a choice.
+async function restoreArchive() {
+  const typed = restoreField("inp-restore-path");
+  const fresh = typed !== RESTORE.also;
+  if (fresh) await lookForCopies();
+  else if (RESTORE.pending) await RESTORE.pending;
+  const kind = typed && RESTORE.look && RESTORE.look.also ? RESTORE.look.also.kind : "";
+  if (typed && kind !== "file" && (fresh || kind !== "folder")) return null;
+  return restoreChosen();
+}
+
+async function startRestore() {
+  if (RESTORE.starting) return;
+  RESTORE.starting = true;
+  renderRestore();
+  const archive = await restoreArchive();
+  const target = restoreField("inp-restore-target");
+  let job = null;
+  if (archive && target) {
+    RESTORE.error = "";
+    try {
+      job = await apiCall("/api/restore/start", "POST",
+        { archive: archive, target: target }, true);
+    } catch (err) {
+      if (err.code === "job_running") await showRunningJob(panelError(err));
+      else RESTORE.error = panelError(err);
+    }
+  }
+  RESTORE.starting = false;
+  if (!job) {
+    renderRestore();
+    // The button lost the focus while it was disabled.
+    document.getElementById("restore-title").focus();
+    return;
+  }
+  RESTORE.stopping = false;
+  RESTORE.asked += 1;
+  RESTORE.pending = null;
+  // The copies of before this restore are read again should it fail.
+  RESTORE.look = null;
+  adoptRestoreJob(job);
+  document.getElementById("restore-title").focus();
+  // A very small copy can have ended before its first answer.
+  if (job.status !== "running") await announceRestoreEnd(false);
+}
+
+async function stopRestore() {
+  // The button is about to be disabled: the focus would be lost with it.
+  document.getElementById("restore-now").focus();
+  RESTORE.stopping = true;
+  renderRestore();
+  try {
+    const answer = await apiCall("/api/restore/cancel", "POST", {}, true);
+    // The end is left to the loop that follows the restore: it announces it.
+    if (answer.status === "running") RESTORE.job = answer;
+  } catch (err) {
+    RESTORE.error = panelError(err);
+  }
+  RESTORE.stopping = false;
+  renderRestore();
+}
+
+// The save of the folders, then the update the panel already runs after it.
+function useRestored() {
+  if (RESTORE.saving) return;
+  const result = RESTORE.job ? RESTORE.job.result : restoreWaiting();
+  runAction(document.getElementById("btn-restore-use"), async () => {
+    RESTORE.saving = true;
+    RESTORE.error = "";
+    renderRestore();
+    try {
+      if (!APP_STATE) throw new Error(i18nText("app.no_answer"));
+      const saved = await saveTopology(
+        { vault_path: result.vault, memory_vault_path: result.memory || "" });
+      if (!saved) return;
+      const ready = saved.indexed && saved.indexed.failed !== true;
+      RESTORE.used = {
+        now: ready
+          ? pluralText("restore.searchable", APP_STATE.readiness.index_stats.note_count, {})
+          : restoreText("restore.search_later",
+            { page: i18nText("nav.vaults"), button: i18nText("home.cta_sync") }),
+        detail: saved.indexed && saved.indexed.failed ? saved.indexed.text : ""
+      };
+      if (RESTORE.job) {
+        try {
+          await apiCall("/api/restore/close", "POST", {}, true);
+        } catch (_err) {
+          // The folders are saved: the panel forgets the job when it closes.
+        }
+        RESTORE.job = null;
+      }
+      focusAfterAction(document.getElementById("restore-title"));
+    } catch (err) {
+      RESTORE.error = err.message;
+      throw err;
+    } finally {
+      RESTORE.saving = false;
+      renderRestore();
+    }
+  });
+}
+
+function forgetRestore() {
+  RESTORE.asked += 1;
+  RESTORE.open = RESTORE.skipWaiting = RESTORE.targetTouched = false;
+  RESTORE.job = RESTORE.look = RESTORE.pending = RESTORE.picked = RESTORE.used = null;
+  RESTORE.error = RESTORE.also = "";
+  document.getElementById("inp-restore-path").value = "";
+  document.getElementById("inp-restore-target").value = "";
+}
+
+function dropRestoreJob() {
+  return dropJob(RESTORE, "/api/restore/close", adoptRestoreJob, renderRestore);
+}
+
+async function closeRestore() {
+  if (!await dropRestoreJob()) return;
+  forgetRestore();
+  renderRestore();
+  const open = document.getElementById("btn-restore-open");
+  if (!open.hidden) open.focus();
+}
+
+function openRestore() {
+  if (!RESTORE.open || RESTORE.used) {
+    forgetRestore();
+    RESTORE.open = true;
+    lookForCopies();
+  }
+  document.getElementById("restore-title").focus();
+}
+
+function wireRestore() {
+  const on = (id, act) => document.getElementById(id).addEventListener("click", act);
+  on("btn-restore-open", openRestore);
+  on("home-cta-restore", openRestore);
+  on("btn-restore-start", startRestore);
+  on("btn-restore-use", useRestored);
+  on("btn-restore-stop", stopRestore);
+  on("btn-restore-close", closeRestore);
+  on("btn-restore-mcp", () => activateTab("mcp", true));
+  on("btn-restore-other", () => {
+    RESTORE.skipWaiting = true;
+    renderRestore();
+    document.getElementById("restore-title").focus();
+  });
+  on("btn-restore-again", () => {
+    if (RESTORE.job && RESTORE.lost) followRestore();
+    else lookForCopies();
+    document.getElementById("restore-title").focus();
+  });
+  const path = document.getElementById("inp-restore-path");
+  path.addEventListener("input", renderRestore);
+  path.addEventListener("change", () => {
+    if (restoreField("inp-restore-path") !== RESTORE.also) lookForCopies();
+  });
+  document.getElementById("inp-restore-target").addEventListener("input", () => {
+    RESTORE.targetTouched = true;
+    renderRestore();
+  });
+  renderRestore();
+}
+
+// The question of Home, when there is no note to show.
+function renderHomeRestore(state) {
+  const rdy = state.readiness;
+  const damaged = state.profile_snapshot && state.profile_snapshot.valid === false;
+  const unchosen = !rdy.vault_ready && rdy.vault_mode !== "dual";
+  showIf("home-restore", !state.read_only && Boolean(
+    damaged || unchosen || rdy.folder_missing || rdy.note_files === false));
 }
 
 async function runBackupNow() {
@@ -6645,6 +7304,14 @@ function renderState(state) {
   const copying = (state.emergency || {}).job;
   if (copying && !EMERGENCY.following) adoptEmergencyJob(copying);
   else renderEmergency();
+  const restoring = (state.restore || {}).job;
+  if (restoring && !RESTORE.following && !RESTORE.saving && !RESTORE.used) {
+    adoptRestoreJob(restoring);
+  } else {
+    renderRestore();
+  }
+  document.getElementById("backup-restore-way").textContent = formatText(
+    i18nText("home.backup_cli_only"), { button: i18nText("restore.open") });
   renderProfileBanner(state.profile_snapshot);
   renderHome(state);
 
@@ -6885,9 +7552,14 @@ function acceptSavedTopology(draft) {
   if (savedFoldersChanged(before, APP_STATE)) INDEX_PENDING = true;
 }
 
-async function saveTopology() {
-  const draft = collectProfileDraft();
-  if (!confirmVaultChange(draft.vault_path, draft.memory_vault_path)) return;
+// "restored" replaces the two folders of the stored profile; the fields are not read.
+async function saveTopology(restored) {
+  const folders = restored || null;
+  const draft = folders ? Object.assign({ extra_read_vaults: {} },
+    APP_STATE.profile_snapshot.profile,
+    { ui_language: document.getElementById("lang-select").value }, folders)
+    : collectProfileDraft();
+  if (!confirmVaultChange(draft.vault_path, draft.memory_vault_path)) return null;
   if (APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile) {
     const stored = APP_STATE.profile_snapshot.profile;
     draft.cli_timeout_seconds = stored.cli_timeout_seconds;
@@ -6905,8 +7577,12 @@ async function saveTopology() {
     profile: draft
   };
   if (APP_STATE && APP_STATE.profile_snapshot.valid === false) {
-    if (!window.confirm(i18nText("vaults.profile_reset_confirm"))) return;
+    if (!window.confirm(i18nText("vaults.profile_reset_confirm"))) return null;
     body.reset_profile = true;
+  }
+  // The restored folders bring their own settings: asking would be asking twice.
+  if (folders) {
+    body.accept_settings = [folders.vault_path, folders.memory_vault_path].filter(Boolean);
   }
   if (ACCEPTED_FOLDERS.length) body.create_missing = ACCEPTED_FOLDERS.slice();
   let st = null;
@@ -6951,10 +7627,12 @@ async function saveTopology() {
   const stored = (st.profile_snapshot && st.profile_snapshot.profile) || {};
   const created = (body.create_missing || []).some(
     (path) => pathKey(path) === pathKey(stored.vault_path));
-  const result = changed && canIndexAfterSave(st) ? await indexSavedVault(created)
-    : { text: i18nText("vaults.topology_saved"), failed: false };
+  const indexed = (changed || folders) && canIndexAfterSave(st)
+    ? await indexSavedVault(created) : null;
+  const result = indexed || { text: i18nText("vaults.topology_saved"), failed: false };
   setStatus([result.text, assistantSentences(st.mcp_targets || [])].filter(Boolean).join(" "),
     result.failed);
+  return { indexed: indexed };
 }
 
 // Never on a folder the server would refuse, nor where a policy confines the writes.
@@ -8035,6 +8713,7 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   wireBackupChoice();
   wireEmergency();
+  wireRestore();
   const listBtn = document.getElementById("btn-backup-list");
   listBtn.addEventListener("click", () => {
     // A second press closes the view: no folder is looked at for that.
