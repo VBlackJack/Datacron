@@ -27,13 +27,13 @@ import json
 import os
 import stat
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TypeVar
 
 from datacron.backup import BackupError, printable
 from datacron.backup.configure import (
@@ -101,11 +101,14 @@ from datacron.i18n import t
 
 __all__ = [
     "check_backup_destination",
+    "judged_folder",
     "list_backup_destinations",
+    "looked_at_folder",
     "save_backup_destination",
     "save_backup_reminder",
 ]
 
+_Seen = TypeVar("_Seen")
 # An example of a full path, for the field where a folder is typed.
 _EXAMPLE_PARENTS: Final[Mapping[str, str]] = {"win32": "E:\\", "darwin": "/Volumes/Backup/"}
 _EXAMPLE_PARENT_OTHER: Final[str] = "/media/backup/"
@@ -231,8 +234,8 @@ def _first_missing(folder: Path) -> Path:
     return folder
 
 
-def _examine(text: str, roots: list[Path], names: tuple[str, ...], locale: str) -> _Spot:
-    """Read what the typed folder is, refusing one that cannot receive backups."""
+def judged_folder(text: str, roots: list[Path], locale: str) -> tuple[Path, bool]:
+    """Return the typed folder and whether it is there; refuse one that cannot receive."""
     folder = resolve_destination(text)
     check_destination(folder, roots)
     try:
@@ -249,15 +252,21 @@ def _examine(text: str, roots: list[Path], names: tuple[str, ...], locale: str) 
         )
     if mode is None:
         _require_creatable(folder, locale)
+    return folder, mode is not None
+
+
+def _examine(text: str, roots: list[Path], names: tuple[str, ...], locale: str) -> _Spot:
+    """Read what the typed folder is, refusing one that cannot receive backups."""
+    folder, exists = judged_folder(text, roots, locale)
     return _Spot(
         folder=folder,
-        exists=mode is not None,
-        marker=None if mode is None else marker_of(folder),
+        exists=exists,
+        marker=marker_of(folder) if exists else None,
         same_disk=any(same_volume(folder, root) for root in roots),
         other_disk=on_other_disk(folder, roots),
-        found={}
-        if mode is None
-        else {name: (folder / name).stat().st_size for name in names if (folder / name).is_file()},
+        found={name: (folder / name).stat().st_size for name in names if (folder / name).is_file()}
+        if exists
+        else {},
     )
 
 
@@ -279,11 +288,11 @@ def _require_creatable(folder: Path, locale: str) -> None:
         raise _refusal("not_mounted", locale, field=_DESTINATION_FIELD, path=str(folder))
 
 
-def _spot_or_refusal(
-    text: str, roots: list[Path], names: tuple[str, ...], locale: str
-) -> _Spot | BackupError | CompanionRefusalError:
+def _seen_or_refusal(
+    probe: Callable[[str], _Seen], text: str, locale: str
+) -> _Seen | BackupError | CompanionRefusalError:
     try:
-        return _examine(text, roots, names, locale)
+        return probe(text)
     except (BackupError, CompanionRefusalError) as exc:
         return exc
     except (OSError, ValueError, RuntimeError):  # a locked volume raises on any read
@@ -296,8 +305,19 @@ def _spot_or_refusal(
         )
 
 
-def _spot(raw: str, roots: list[Path], names: tuple[str, ...], locale: str) -> _Spot:
-    """Look at the typed folder, for a set time."""
+def looked_at_folder(
+    raw: str,
+    locale: str,
+    *,
+    subject: tuple[str, ...],
+    probe: Callable[[str], _Seen],
+    example: str,
+) -> _Seen:
+    """Give ``probe`` the typed folder, for a set time; raise what refuses it.
+
+    ``probe`` receives the text to judge with :func:`judged_folder`. It only reads, since
+    it may go on after the wait.
+    """
     # A typed extended-length prefix is dropped, so no refusal shows it back.
     text = strip_prefix_from_text(clean_folder_text(raw))
     if not text:
@@ -308,11 +328,11 @@ def _spot(raw: str, roots: list[Path], names: tuple[str, ...], locale: str) -> _
             locale,
             field=_DESTINATION_FIELD,
             sentence="backup_relative",
-            example=_example(),
+            example=example,
         )
     found = bounded_look(
-        ("choice", locale, text, *(str(root) for root in roots), *names),
-        partial(_spot_or_refusal, text, roots, names, locale),
+        (*subject, locale, text),
+        partial(_seen_or_refusal, probe, text, locale),
         seconds=ASKED_LOOK_SECONDS,
     )
     if found is None:
@@ -322,6 +342,17 @@ def _spot(raw: str, roots: list[Path], names: tuple[str, ...], locale: str) -> _
     if isinstance(found, BackupError | CompanionRefusalError):
         raise found
     return found
+
+
+def _spot(raw: str, roots: list[Path], names: tuple[str, ...], locale: str) -> _Spot:
+    """Look at the typed folder, for a set time."""
+    return looked_at_folder(
+        raw,
+        locale,
+        subject=("choice", *(str(root) for root in roots), "|", *names),
+        probe=lambda text: _examine(text, roots, names, locale),
+        example=_example(),
+    )
 
 
 def _example() -> str:
