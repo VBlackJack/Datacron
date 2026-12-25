@@ -118,6 +118,6 @@ ProgressConnect=Connexion de vos assistants IA.
 ProgressInstructions=Écriture des instructions mémoire pour vos assistants IA.
 MemoryHidden=Vos assistants IA ne voient pas certaines notes mémoire écrites auparavant : elles ne sont pas dans le dossier de mémoire qu'ils utilisent. Rien n'a été supprimé. Le journal d'installation nomme les dossiers : %1
 FinishedFailed=Datacron est installé, mais sa configuration n'est pas allée au bout. Fermez complètement vos assistants IA, puis relancez cet installeur.
-FinishedNoAssistant=Datacron est installé, mais aucun assistant IA n'a été trouvé sur cet ordinateur. Installez-en un (Claude Desktop, par exemple), puis relancez cet installeur.
+FinishedNoAssistant=Datacron est installé, mais aucun assistant IA n'a été trouvé sur cet ordinateur. Installez-en un, puis reliez-le dans Datacron Companion, sur la page Clients MCP.
 FinishedNoInstructions=Fermez complètement votre assistant IA, puis rouvrez-le.%n%nLes instructions mémoire n'ont pas pu être écrites pour tous les assistants. Pour les ajouter, lancez "datacron protocol install --client all".
 CloseBeforeRemoval=Datacron est encore en cours d'exécution. Fermez vos assistants IA et le panneau de contrôle de Datacron, puis cliquez sur OK. S'ils restent ouverts, certains fichiers peuvent rester sur cet ordinateur.
