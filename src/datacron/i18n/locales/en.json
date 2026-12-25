@@ -1997,11 +1997,6 @@
     "migration": {
       "profile_not_updated": "The migration succeeded but the Companion profile could not be updated; set the documentation vault to {vault} and the memory vault to {memory_vault}, then save the vaults."
     },
-    "restore": {
-      "open": "Get my notes back from a copy",
-      "start": "Put my notes back",
-      "use": "Use these notes"
-    },
     "emergency": {
       "title": "Emergency copy",
       "intro": "To leave quickly, to change computers, or to hand your notes to someone else.",
