@@ -14,7 +14,7 @@ maintient un vault Markdown depuis Claude, sans envoyer le vault complet dans le
 |---|---|
 | [Installer sous Windows (commence ici)](installation-windows.md) | Installeur `Datacron-Setup.exe` : double-clic, sans Python, enregistrement automatique des clients, raccourci `Datacron Companion`, réinstallation, silencieux, désinstallation. |
 | [Guide utilisateur](user-guide.md) | Usage quotidien depuis ton assistant : recherche, lecture, écriture, supervision, métadonnées de provenance (`source_vault`, `writable`) et exemples de demandes. |
-| [Sauvegarde, export et import](backup-and-transfer.md) | `datacron export`, `import` et `backup` : contenu des archives, destinations, planification, rétention et restauration. |
+| [Sauvegarde, export et import](backup-and-transfer.md) | Dans le panneau (**Datacron Companion**) : la copie d'urgence sur une clé USB, retrouver ses notes, choisir où vont les sauvegardes. En ligne de commande : `datacron export`, `import` et `backup`. Aussi le contenu des archives, les destinations, la planification, la rétention et la restauration. |
 | [Questions fréquentes](faq.md) | Correctifs par symptôme pour le choix du vault, l'écriture, les clients, la fraîcheur de l'index, reset, la désinstallation et les logs. |
 | [README](../../README.fr.md) | Vue d'ensemble, capacités, mesures actuelles. |
 | [Guide d'installation et de configuration](setup.md) | Installer, initialiser un vault (Single-Vault, Dual-Vault ou Multi-Vault), brancher les clients MCP, lancer `datacron companion`, exécuter `migrate-memory`, `graph-health`, `compact-memory` et `config get/set`. |

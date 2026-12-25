@@ -420,6 +420,7 @@
       "port_help": "Localhost TCP port (0 selects an ephemeral free port).",
       "no_window_help": "Start the Companion server without opening a desktop window.",
       "preset_vault_help": "Vault used to fill a Companion profile that names none yet; a stored vault is kept. With --memory-vault, the memory vault is filled along with it.",
+      "preset_language_help": "Language (en or fr) of the panel while its profile names none; a language chosen in the panel is kept. DATACRON_LANG goes first.",
       "preset_conflict": "--vault and --preset-vault cannot be combined.",
       "switch_to_preset_help": "With --preset-vault: also replace a stored vault that is another one, unless it holds notes and the preset one holds none.",
       "switch_requires_preset": "--switch-to-preset needs --preset-vault.",

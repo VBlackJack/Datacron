@@ -719,6 +719,12 @@ begin
   Result := 'companion --preset-vault ' + QuotedArgument(EffectiveVaultPath);
   if EffectiveMemoryVaultPath <> '' then
     Result := Result + ' --memory-vault ' + QuotedArgument(EffectiveMemoryVaultPath);
+  { The panel's language until one is chosen in it. Both are named: without 'en', an
+    English installation on a French Windows would open in French. }
+  if ActiveLanguage = 'french' then
+    Result := Result + ' --preset-language fr'
+  else
+    Result := Result + ' --preset-language en';
 end;
 
 function StatusShortcutParameters(Param: String): String;
