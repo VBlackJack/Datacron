@@ -135,6 +135,14 @@ def _card(panel: Path) -> dict[str, Any]:
     return view
 
 
+def _join_looks() -> None:
+    """Wait for the looks of a page load, however late each one reached its folder."""
+    going = [held[0] for held in destinations._LOOKS.values()]
+    going += [held[0] for held in backups._LOOKING.values()]
+    for thread in going:
+        thread.join(_SECONDS)
+
+
 def _without_times(profile: BackupProfile) -> BackupProfile:
     return replace(profile, configured_at=None, destination_id="")
 
@@ -846,9 +854,10 @@ def test_a_page_load_looks_at_the_destination_once(
     monkeypatch.setattr(backups, "_LOOKING", {})
     try:
         view = _card(panel)
-        looking = len(threads)
     finally:
         released.set()
+    _join_looks()
+    looking = len(threads)
 
     assert looking == 1
     assert (view["place"], view["away"]) == ("unknown", None)
@@ -1012,15 +1021,17 @@ def test_a_silent_destination_takes_no_time_from_the_other_folders(
         return real(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", stuck_stat)
-    monkeypatch.setattr(backups, "_PRESENCE_SECONDS", 0.5)
+    # The local folder has to answer within it, and the whole load within the bound below.
+    monkeypatch.setattr(backups, "_PRESENCE_SECONDS", 2.0)
     monkeypatch.setattr(backups, "_LOOKING", {})
     try:
         started = time.monotonic()
         view = _card(panel)
         took = time.monotonic() - started
-        looking = len(threads)
     finally:
         released.set()
+    _join_looks()
+    looking = len(threads)
 
     assert view["last_copy"]["folder"] == str(backups_local_dir(vaults))
     assert "why" not in view["last_copy"]

@@ -275,8 +275,8 @@ def test_a_count_past_the_time_limit_is_said_not_known(
         release.wait(30)
         return backups._Counted(frozenset({"docs/late.md"}), True)
 
+    # _PRESENCE_SECONDS is not lowered: the folder has to be looked at within it.
     monkeypatch.setattr(backups, "_other_notes", slow)
-    monkeypatch.setattr(backups, "_PRESENCE_SECONDS", 1.0)
     try:
         view = real.listed()
     finally:
@@ -635,8 +635,8 @@ def test_a_slow_folder_does_not_use_the_time_of_the_others(
             release.wait(30)
         look(records, found)
 
+    # _PRESENCE_SECONDS is not lowered: the other folder is looked at and counted within it.
     monkeypatch.setattr(backups, "_look_at", slow)
-    monkeypatch.setattr(backups, "_PRESENCE_SECONDS", 2.0)
     try:
         view = real.listed()
     finally:

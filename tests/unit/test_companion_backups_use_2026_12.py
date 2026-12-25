@@ -1419,6 +1419,9 @@ def test_no_backup_runs_while_a_check_reads_an_archive(
             asyncio.run(api.run_companion_backup({}, profile_path=machine.profile))
     finally:
         release.set()
+        # A check still running would open and lock the settings file of a later test.
+        for check in list(backups._CHECKING.values()):
+            check.join(30)
 
     assert (refused.value.code, refused.value.http_status) == ("busy", HTTPStatus.CONFLICT)
     assert "being checked" in str(refused.value)
