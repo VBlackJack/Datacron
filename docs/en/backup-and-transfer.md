@@ -94,7 +94,12 @@ that ZIP and copy them yourself.
 - the copy is damaged: choose another one;
 - the folder holds only a plain `Datacron-files.zip`: Datacron does not put it back. Extract it
   with File Explorer into the folder the page gives, then choose the extracted folders on the
-  **Vaults & Index** page.
+  **Vaults & Index** page;
+- files are in place but their paths are too long for this Windows: before you press
+  **Use these notes**, either allow [long paths](#long-paths-on-windows) and restart, or put the
+  notes into a shorter folder. For that, press **Close**, then **Get my notes back from a copy**,
+  then **Choose another copy**, type a short new folder such as `C:\Vault`, and press
+  **Put my notes back**.
 
 **Closing the panel's browser window does not stop a restore.** Closing Datacron itself does.
 
@@ -210,7 +215,9 @@ allowed. With long paths off:
 `import --dry-run` how many would be.
 
 To avoid it, restore into a short folder such as `C:\Vault`. Otherwise allow long paths, restart, and
-run `datacron reindex`.
+run `datacron reindex`, or, in the panel, press **Update the index** on the **Vaults & Index** page. To
+put notes back from the panel into a shorter folder, see
+[Get your notes back from a copy](#get-your-notes-back-from-a-copy).
 
 The destination of a backup and of an `export` must be short too: an archive is first written under
 a temporary name, 42 characters longer than its own. With long paths off, keep the folder of a
@@ -616,7 +623,7 @@ To get your notes back, use the panel: see
 [Get your notes back from a copy](#get-your-notes-back-from-a-copy). The command under the list is
 for those who want to check a backup from the command line:
 
-1. Click **Copy** under the restore command.
+1. Open **On the command line** under the list, then click **Copy** under the restore command.
 2. Paste the line in a terminal (on Windows: PowerShell, from the Start menu).
 3. Replace each folder name in capitals with an empty folder.
 4. Press Enter.

@@ -99,7 +99,12 @@ de la copie. Ouvre ce ZIP et copie-les toi-même.
 - la copie est abîmée : choisis-en une autre ;
 - le dossier ne contient qu'un simple `Datacron-files.zip` : Datacron ne le remet pas en place.
   Extrais-le avec l'Explorateur de fichiers dans le dossier que la page donne, puis choisis les
-  dossiers extraits sur la page **Vaults & Index**.
+  dossiers extraits sur la page **Vaults & Index** ;
+- des fichiers sont en place mais leurs chemins sont trop longs pour ce Windows : avant d'appuyer
+  sur **Utiliser ces notes**, autorise les [chemins longs](#les-chemins-longs-sous-windows) et
+  redémarre, ou remets les notes dans un dossier plus court. Pour cela, appuie sur **Fermer**, puis
+  **Retrouver mes notes depuis une copie**, puis **Choisir une autre copie**, tape un nouveau dossier
+  court comme `C:\Coffre`, et appuie sur **Remettre mes notes en place**.
 
 **Fermer la fenêtre du navigateur n'arrête pas une restauration.** Fermer Datacron lui-même, si.
 
@@ -226,7 +231,9 @@ tant que les chemins longs ne sont pas autorisés. Sans les chemins longs :
 `--json`), et `import --dry-run` combien le seraient.
 
 Pour l'éviter, restaure dans un dossier court comme `C:\Coffre`. Sinon autorise les chemins longs,
-redémarre, et lance `datacron reindex`.
+redémarre, et lance `datacron reindex`, ou, dans le panneau, appuie sur **Mettre l'index à jour**
+sur la page **Vaults & Index**. Pour remettre des notes depuis le panneau dans un dossier plus court,
+voir [Retrouver tes notes depuis une copie](#retrouver-tes-notes-depuis-une-copie).
 
 La destination d'une sauvegarde et d'un `export` doit être courte elle aussi : une archive est
 d'abord écrite sous un nom temporaire, plus long de 42 caractères que le sien. Sans les chemins
@@ -663,7 +670,8 @@ Pour retrouver tes notes, passe par le panneau : voir
 [Retrouver tes notes depuis une copie](#retrouver-tes-notes-depuis-une-copie). La commande sous la
 liste sert à qui veut contrôler une sauvegarde en ligne de commande :
 
-1. Clique sur **Copier** sous la commande de restauration.
+1. Ouvre **En ligne de commande** sous la liste, puis clique sur **Copier** sous la commande de
+   restauration.
 2. Colle la ligne dans un terminal (sous Windows : PowerShell, depuis le menu Démarrer).
 3. Remplace chaque nom de dossier en majuscules par un dossier vide.
 4. Appuie sur Entrée.
