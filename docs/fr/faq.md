@@ -304,6 +304,14 @@ protocole projet installés manuellement et les enregistrements projet d'autres 
 peuvent rester ; retire-les avec `datacron protocol uninstall` ou `datacron unregister` avant de
 désinstaller l'exécutable.
 
+## Comment retrouver mes notes depuis une copie ?
+
+Branche la clé ou le disque, ouvre Datacron Companion, et sur la page **Accueil** appuie sur
+**Retrouver mes notes depuis une copie**, puis **Remettre mes notes en place**, puis
+**Utiliser ces notes**. Rien de ce qui est utilisé ne change avant ce dernier bouton. Les étapes, ce
+qui n'est pas remis, et quoi faire si l'ordinateur s'est arrêté en route sont dans
+[Retrouver tes notes depuis une copie](backup-and-transfer.md#retrouver-tes-notes-depuis-une-copie).
+
 ## Ai-je besoin de ripgrep ?
 
 Non, mais c'est recommandé. `search_regex` utilise ripgrep quand le serveur le trouve. Sans

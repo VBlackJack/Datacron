@@ -42,8 +42,67 @@ On macOS and Linux, only a disk that the system calls removable, or that the Lin
 by itself under `/media` or `/run/media`, is chosen for you. The others say that they are perhaps
 inside this computer. The copy is read again after it is written, but not from the disk itself.
 
-**To get the notes back in Datacron**, the panel has no button yet: use the `datacron import`
-command written in the text on the disk, or follow [Move to another computer](#move-to-another-computer).
+To get the notes back in Datacron, follow the next section.
+
+## Get your notes back from a copy
+
+For a new computer, a lost notes folder, or notes that someone hands to you. It needs the stick or
+disk that holds the copy, and the control panel (**Datacron Companion**). No command is typed.
+
+1. Plug in the stick or disk. If Windows shows it with a padlock, open it first in File Explorer.
+2. Open **Datacron Companion** from the Start menu. If Datacron is not on the computer, run
+   `Datacron-Setup.exe` from the folder of the copy (or download it from the
+   [latest release](https://github.com/VBlackJack/datacron/releases/latest)), keep what is
+   proposed, and tick **Open Datacron Companion** on the last page.
+3. On the **Home** page, press **Get my notes back from a copy**.
+4. A copy is already chosen: the newest one that holds your own notes, complete or not. Check it in
+   the list. The new folder is already filled in.
+5. Press **Put my notes back**. Leave the disk plugged in and Datacron open while it runs. You can
+   cancel.
+6. When the page says that your notes are back, press **Use these notes**.
+
+**Nothing in use changes before Use these notes.** The files go to a new folder; the copy is only
+read. Keep the copy until you have seen your notes.
+
+**Where copies are looked for:** in the folders named `Datacron ...` at the top of the disks
+(emergency copies, and backups kept in `Datacron Backups`), and in the backup folders this computer
+already knows. On Windows, the disk of Windows is not searched; on macOS and Linux, the disks
+mounted under `/Volumes`, `/media`, `/run/media` and `/mnt` are. A copy that is somewhere else:
+type its path, or the path of its folder, in the panel (in File Explorer, right-click it and choose
+**Copy as path**).
+
+**The new folder** is `Datacron` in your home folder, or `Datacron 2` and so on when that name is
+taken. The notes are in `notes` and, for a copy that has a separate memory, what the assistants
+remember is in `memory`. The panel refuses a folder that is not new or empty, that is inside a
+folder in use, on a network share (Windows), on the removable disk of the copy, or sent to the internet by a
+sync program.
+
+**After Use these notes**, the panel uses these folders and updates its search index. Connect your
+AI assistants on the **MCP Clients** page, including those that were already connected to another
+folder. Configure the regular backups again: their settings do not travel. If your assistants also
+wrote in other folders, see step 6 of [Move to another computer](#move-to-another-computer).
+**Open the git repositories of the notes only if you trust whoever made the copy**: a git
+configuration or a hook can start a program.
+
+**Files that are not put back:** those of `Datacron-files.zip`, when it is beside the copy. Open
+that ZIP and copy them yourself.
+
+**If something goes wrong**, the page says what to do:
+
+- the copy was made by a newer Datacron: it is good. Run the `Datacron-Setup.exe` beside it, or
+  install the latest version, then come back;
+- the copy is damaged: choose another one;
+- the folder holds only a plain `Datacron-files.zip`: Datacron does not put it back. Extract it
+  with File Explorer into the folder the page gives, then choose the extracted folders on the
+  **Vaults & Index** page.
+
+**Closing the panel's browser window does not stop a restore.** Closing Datacron itself does.
+
+**If the computer stopped during a restore:** open Datacron again and press **Get my notes back from
+a copy**. When all the files had arrived, the page offers **Use these notes**. Otherwise press
+**Put my notes back** again: the copy is intact, and the new folder is then `Datacron 2`. The
+unfinished folder `Datacron` holds a folder whose name starts with `.dc-import-` (hidden on macOS
+and Linux): you can delete that unfinished `Datacron` folder once your notes are back.
 
 ## What an archive holds
 
@@ -230,7 +289,8 @@ Leave `--memory-vault` out if you have a single vault. `--no-history` leaves out
 versions: reverting to one of them after the import then reports that the history is missing. Git
 repositories keep their history all the same.
 
-On the new computer:
+On the new computer, the panel does it without a command: see
+[Get your notes back from a copy](#get-your-notes-back-from-a-copy). With the command line:
 
 3. Install Datacron. In the Windows installer, give it a temporary empty folder on the first page
    and leave **Let my AI assistants write notes (in 3 dedicated subfolders only)** unticked.
@@ -523,13 +583,16 @@ The panel says so, gives the reason, and shows no command.
 
 #### Prepare a restore
 
+To get your notes back, use the panel: see
+[Get your notes back from a copy](#get-your-notes-back-from-a-copy). The command under the list is
+for those who want to check a backup from the command line:
+
 1. Click **Copy** under the restore command.
 2. Paste the line in a terminal (on Windows: PowerShell, from the Start menu).
 3. Replace each folder name in capitals with an empty folder.
 4. Press Enter.
 
-The command ends with `--dry-run`: nothing is written while it does. Restoring stays on the
-command line.
+The command ends with `--dry-run`: nothing is written while it does.
 
 ## How many are kept
 
@@ -594,6 +657,11 @@ synced folder writes. To go back to that version:
 The old version does not know the archives written before: it never rotates or lists them.
 
 ## Restoring after a loss
+
+In the panel: stop your AI clients, then follow
+[Get your notes back from a copy](#get-your-notes-back-from-a-copy).
+
+With the command line:
 
 1. Stop your AI clients.
 2. Import the newest complete archive into new empty folders.

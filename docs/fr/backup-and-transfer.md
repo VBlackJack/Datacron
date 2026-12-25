@@ -45,9 +45,70 @@ tout seul sous `/media` ou `/run/media`, est choisi pour toi. Les autres indique
 peut-être à l'intérieur de cet ordinateur. La copie est relue après l'écriture, mais pas sur le
 disque lui-même.
 
-**Pour retrouver les notes dans Datacron**, le panneau n'a pas encore de bouton : utilise la
-commande `datacron import` écrite dans le texte du disque, ou suis
-[Changer d'ordinateur](#changer-dordinateur).
+Pour retrouver les notes dans Datacron, suis la section suivante.
+
+## Retrouver tes notes depuis une copie
+
+Pour un nouvel ordinateur, un dossier de notes perdu, ou des notes qu'on te remet. Il faut la clé ou
+le disque qui porte la copie, et le panneau de contrôle (**Datacron Companion**). Aucune commande à
+taper.
+
+1. Branche la clé ou le disque. Si Windows l'affiche avec un cadenas, ouvre-le d'abord dans
+   l'Explorateur de fichiers.
+2. Ouvre **Datacron Companion** depuis le menu Démarrer. Si Datacron n'est pas sur l'ordinateur,
+   lance `Datacron-Setup.exe` depuis le dossier de la copie (ou télécharge-le depuis la
+   [dernière version](https://github.com/VBlackJack/datacron/releases/latest)), garde ce qui est
+   proposé, et coche **Ouvrir Datacron Companion** à la dernière page.
+3. Sur la page **Accueil**, appuie sur **Retrouver mes notes depuis une copie**.
+4. Une copie est déjà choisie : la plus récente qui contient tes propres notes, complète ou non.
+   Vérifie-la dans la liste. Le nouveau dossier est déjà rempli.
+5. Appuie sur **Remettre mes notes en place**. Laisse le disque branché et Datacron ouvert pendant
+   ce temps. Tu peux annuler.
+6. Quand la page dit que tes notes sont revenues, appuie sur **Utiliser ces notes**.
+
+**Rien de ce qui est utilisé ne change avant Utiliser ces notes.** Les fichiers vont dans un nouveau
+dossier ; la copie est seulement lue. Garde la copie tant que tu n'as pas vu tes notes.
+
+**Où les copies sont cherchées :** dans les dossiers nommés `Datacron ...` à la racine des disques
+(copies d'urgence, et sauvegardes rangées dans `Datacron Backups`), et dans les dossiers de
+sauvegarde que cet ordinateur connaît déjà. Sous Windows, le disque de Windows n'est pas fouillé ;
+sous macOS et Linux, les disques montés sous `/Volumes`, `/media`, `/run/media` et `/mnt` le sont.
+Pour une copie rangée ailleurs : tape son chemin, ou celui de son dossier, dans le panneau (dans
+l'Explorateur de fichiers, clic droit dessus puis **Copier en tant que chemin d'accès**).
+
+**Le nouveau dossier** est `Datacron` dans ton dossier personnel, ou `Datacron 2` et ainsi de suite
+quand ce nom est pris. Les notes sont dans `notes` et, pour une copie qui a une mémoire séparée, ce
+que les assistants ont mémorisé est dans `memory`. Le panneau refuse un dossier qui n'est ni nouveau
+ni vide, qui est dans un dossier utilisé, sur un partage réseau (Windows), sur le disque amovible de la copie,
+ou envoyé sur internet par un programme de synchronisation.
+
+**Après Utiliser ces notes**, le panneau utilise ces dossiers et met à jour son index de recherche.
+Relie tes assistants IA sur la page **Clients MCP**, y compris ceux qui étaient déjà reliés à un
+autre dossier. Configure de nouveau les sauvegardes régulières : leurs réglages ne voyagent pas. Si
+tes assistants écrivaient aussi dans d'autres dossiers, voir l'étape 6 de
+[Changer d'ordinateur](#changer-dordinateur). **N'ouvre les dépôts git des notes que si tu fais
+confiance à qui a fait la copie** : une configuration git ou un hook peut lancer un programme.
+
+**Les fichiers qui ne sont pas remis en place :** ceux de `Datacron-files.zip`, quand il est à côté
+de la copie. Ouvre ce ZIP et copie-les toi-même.
+
+**Si quelque chose ne va pas**, la page dit quoi faire :
+
+- la copie a été faite par un Datacron plus récent : elle est bonne. Lance le `Datacron-Setup.exe`
+  qui est à côté, ou installe la dernière version, puis reviens ;
+- la copie est abîmée : choisis-en une autre ;
+- le dossier ne contient qu'un simple `Datacron-files.zip` : Datacron ne le remet pas en place.
+  Extrais-le avec l'Explorateur de fichiers dans le dossier que la page donne, puis choisis les
+  dossiers extraits sur la page **Vaults & Index**.
+
+**Fermer la fenêtre du navigateur n'arrête pas une restauration.** Fermer Datacron lui-même, si.
+
+**Si l'ordinateur s'est arrêté pendant une restauration :** rouvre Datacron et appuie sur
+**Retrouver mes notes depuis une copie**. Quand tous les fichiers étaient arrivés, la page propose
+**Utiliser ces notes**. Sinon appuie de nouveau sur **Remettre mes notes en place** : la copie est
+intacte, et le nouveau dossier est alors `Datacron 2`. Le dossier inachevé `Datacron` contient un
+dossier dont le nom commence par `.dc-import-` (masqué sous macOS et Linux) : tu peux supprimer ce
+dossier `Datacron` inachevé une fois tes notes revenues.
 
 ## Ce que contient une archive
 
@@ -251,7 +312,8 @@ Sans vault mémoire séparé, retire `--memory-vault`. `--no-history` laisse de 
 conservées des notes : après l'import, un retour vers l'une d'elles signale un historique absent.
 Les dépôts git gardent quand même leur historique.
 
-Sur le nouvel ordinateur :
+Sur le nouvel ordinateur, le panneau le fait sans commande : voir
+[Retrouver tes notes depuis une copie](#retrouver-tes-notes-depuis-une-copie). En ligne de commande :
 
 3. Installe Datacron. Dans l'installeur Windows, donne-lui un dossier vide temporaire sur la
    première page et laisse décochée la case **Autoriser mes assistants IA à écrire des notes (dans 3
@@ -564,13 +626,16 @@ ce que le vault a perdu.
 
 #### Préparer une restauration
 
+Pour retrouver tes notes, passe par le panneau : voir
+[Retrouver tes notes depuis une copie](#retrouver-tes-notes-depuis-une-copie). La commande sous la
+liste sert à qui veut contrôler une sauvegarde en ligne de commande :
+
 1. Clique sur **Copier** sous la commande de restauration.
 2. Colle la ligne dans un terminal (sous Windows : PowerShell, depuis le menu Démarrer).
 3. Remplace chaque nom de dossier en majuscules par un dossier vide.
 4. Appuie sur Entrée.
 
-La commande se termine par `--dry-run` : rien n'est écrit tant qu'elle se termine ainsi. La
-restauration reste en ligne de commande.
+La commande se termine par `--dry-run` : rien n'est écrit tant qu'elle se termine ainsi.
 
 ## Combien sont conservées
 
@@ -638,6 +703,11 @@ confirmation d'un dossier synchronisé. Pour revenir à cette version :
 L'ancienne version ne connaît pas les archives écrites avant : elle ne les purge ni ne les liste.
 
 ## Restaurer après une perte
+
+Dans le panneau : arrête tes clients IA, puis suis
+[Retrouver tes notes depuis une copie](#retrouver-tes-notes-depuis-une-copie).
+
+En ligne de commande :
 
 1. Arrête tes clients IA.
 2. Importe l'archive complète la plus récente dans de nouveaux dossiers vides.

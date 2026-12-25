@@ -128,10 +128,15 @@ order.
 ### Last page, "Completing the Datacron Setup Wizard"
 
 1. Read the message. **Datacron is ready** means that setup succeeded. It can also say that no AI
-   assistant was found on this computer (install one, then run the installer again), that the
+   assistant was found on this computer (install one, then connect it in Datacron Companion, on the
+   **MCP Clients** page), that the
    setup did not finish, or that the memory instructions could not be written.
 2. **Open Datacron Companion** is unticked: tick it to open the control panel now.
 3. Click **Finish**.
+
+To get notes back from a copy on a new computer, tick that box, then press **Get my notes back from
+a copy** in the panel: see
+[Get your notes back from a copy](backup-and-transfer.md#get-your-notes-back-from-a-copy).
 
 ### After the installation
 

@@ -283,6 +283,14 @@ value is left unchanged. Project protocol blocks installed
 manually and project registrations for other vaults may remain; remove them with
 `datacron protocol uninstall` or `datacron unregister` before uninstalling the executable.
 
+## How do I get my notes back from a copy?
+
+Plug in the stick or disk, open Datacron Companion, and on the **Home** page press
+**Get my notes back from a copy**, then **Put my notes back**, then **Use these notes**. Nothing in
+use changes before that last button. The steps, what is not put back, and what to do if the computer
+stopped on the way are in
+[Get your notes back from a copy](backup-and-transfer.md#get-your-notes-back-from-a-copy).
+
 ## Do I need ripgrep?
 
 No, but it is recommended. `search_regex` uses ripgrep when the server finds it. Without
