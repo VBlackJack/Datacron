@@ -107,7 +107,11 @@ def _restore(folder: Path, target: Path) -> None:
     (line,) = {line.strip() for line in _text(folder).split("\r\n") if "datacron import" in line}
     words = [word.strip("'") for word in shlex.split(line, posix=False)][1:]
     words[1] = str(folder / copying.ARCHIVE_NAME)
-    words = [word.replace("C:\\Datacron", str(target)) for word in words]
+    # Built with the separator of this system: elsewhere a backslash is part of a name.
+    words = [
+        str(target / word.rpartition("\\")[2]) if word.startswith("C:\\Datacron") else word
+        for word in words
+    ]
     result = CliRunner().invoke(app, words)
     assert result.exit_code == 0, f"{result.output}\n{result.exception!r}"
 
@@ -647,6 +651,7 @@ def test_the_read_from_the_disk_gives_the_ordinary_digest(tmp_path: Path, size: 
 # Names a plain ZIP must survive
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS refuses a name that is not UTF-8")
 def test_a_name_that_is_not_text_does_not_cost_the_plain_copy(
     vaults: Vaults, panel: Path, stick: Path
 ) -> None:

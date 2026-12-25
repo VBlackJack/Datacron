@@ -100,7 +100,7 @@ def only_folder(disk: Path) -> Path:
 def windows_error(number: int, code: int = errno.EINVAL) -> OSError:
     """What Windows answers, on any system."""
     error = OSError(code, "refused by the pretended disk")
-    error.winerror = number  # the attribute exists on Windows only
+    object.__setattr__(error, "winerror", number)  # the attribute is declared for Windows only
     return error
 
 
