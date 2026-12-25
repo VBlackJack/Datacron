@@ -57,7 +57,7 @@ from datacron.backup.archive import (
     shortened_names,
     validate_entry_path,
 )
-from datacron.backup.destinations import BACKUPS_SUBFOLDER, FAT_SYSTEMS, bounded_look
+from datacron.backup.destinations import FAT_SYSTEMS, bounded_look
 from datacron.backup.device import CHUNK_BYTES, FLUSH_EVERY_BYTES, device_digest, flush_file
 from datacron.backup.layout import (
     DOCS_ROLE,
@@ -71,7 +71,7 @@ from datacron.backup.layout import (
     discover_sources,
 )
 from datacron.backup.runner import KIND_DESTINATION, export_archive
-from datacron.backup.settings import BackupProfile, key_digest, profile_key
+from datacron.backup.settings import BackupProfile
 from datacron.core.config import SIDECAR_DIR_NAME, Settings
 from datacron.core.durability import durable_flush_directory, replace_with_windows_retry
 from datacron.core.logger import get_logger
@@ -959,6 +959,28 @@ class _Copy:
         except OSError:
             return False
 
+    def _room_without_installer(self, found: Sequence[_Found]) -> bool:
+        """Give up the installer of this run when its room is what these files lack.
+
+        It is a courtesy and the files are not: the text then says where to get it. It
+        stays when they would not fit without it either.
+        """
+        if not self._installed:
+            return False
+        installer = self.folder / INSTALLER_NAME
+        total = sum(item.size for item in found)
+        if self._fat and total > _FAT_LIMIT:
+            return False
+        try:
+            freed = shutil.disk_usage(self.folder).free + installer.stat().st_size
+        except OSError:
+            return False
+        if total + _SPARE_BYTES > freed:
+            return False
+        _remove(installer)
+        self._installed = ""
+        return self._aside_fits(found)
+
     def _put_aside(self) -> int:
         """Put beside the copy, under safe names, what it left out for its name.
 
@@ -976,7 +998,7 @@ class _Copy:
         target = self.folder / PLAIN_NAME
         watch = Watch(check=self.progress.check)
         count = size = 0
-        if found and not self._aside_fits(found):
+        if found and not self._aside_fits(found) and not self._room_without_installer(found):
             return 0
         if found:
             self.progress.step(ASIDE_STEP)
@@ -1175,29 +1197,28 @@ class UsualBackup:
     opens: bool
 
 
-def usual_backup_on(
-    root: Path, memory_base: Path, profile: BackupProfile | None
-) -> UsualBackup | None:
-    """Return the newest complete regular backup of this vault on the disk ``root``.
+def usual_backup_on(root: Path, profile: BackupProfile | None) -> UsualBackup | None:
+    """Return the complete archive on the disk ``root`` that the last good run wrote.
 
-    Complete: with the history of the notes, nothing listed as missing, and every other
-    file of the documents too, as the settings of the backup say.
+    A person in a hurry may be told to take it as it is, so the archive is judged, not
+    the settings of today: recorded in the catalog, checked, with the history of the
+    notes, written by the last run that succeeded, and that run left no file out.
+    Otherwise nothing is said: the sentence is only a courtesy.
     """
-    if profile is None or not (profile.include_documents or profile.documents_left_out == 0):
+    if profile is None or profile.documents_left_out != 0:
         return None
-    digest = key_digest(profile_key(memory_base))
-    pattern = f"datacron-{digest}-*-full.zip"
     held = [
         record.path
         for record in profile.archives
         if record.kind == KIND_DESTINATION
         and record.history
+        and record.verified
+        and record.complete
+        and record.created == profile.last_success
         and strip_extended_length_prefix(record.path).is_relative_to(root)
     ]
     try:
-        held.extend((root / BACKUPS_SUBFOLDER).glob(pattern))
-        # The name holds the moment: the newest sorts last.
-        for path in sorted(set(held), key=lambda item: item.name, reverse=True):
+        for path in held:
             if not path.is_file():
                 continue
             manifest, names = read_manifest(path)

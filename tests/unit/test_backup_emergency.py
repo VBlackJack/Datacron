@@ -137,13 +137,13 @@ def test_the_copy_holds_both_folders_their_history_and_git(
     assert restored.read_bytes() == (vaults.vault / "Adhérents.md").read_bytes()
 
 
-def test_the_command_of_the_text_restores_a_walker_with_one_folder(
+def test_the_command_of_the_text_restores_a_person_with_one_folder(
     stick: Path, tmp_path: Path
 ) -> None:
-    walker = make_vaults(tmp_path / "walker")
+    person = make_vaults(tmp_path / "person")
     for number in range(30):
-        walker.write(f"_memory/walk-{number}.md", f"# Walk {number}\n\nby the river\n")
-    panel = _profile(tmp_path, vault_path=str(walker.vault), ui_language="fr")
+        person.write(f"_memory/note-{number}.md", f"# Note {number}\n\nthe club\n")
+    panel = _profile(tmp_path, vault_path=str(person.vault), ui_language="fr")
 
     done = copy_to(panel, stick)
     folder = only_folder(stick)
@@ -152,7 +152,7 @@ def test_the_command_of_the_text_restores_a_walker_with_one_folder(
     assert "--memory-vault" not in _text(folder)
     assert _text(folder).startswith("COPIE D'URGENCE")
     _restore(folder, tmp_path / "other-computer")
-    assert (tmp_path / "other-computer" / "notes" / "_memory" / "walk-7.md").is_file()
+    assert (tmp_path / "other-computer" / "notes" / "_memory" / "note-7.md").is_file()
 
 
 def test_a_second_copy_gets_its_own_folder_and_touches_nothing(panel: Path, stick: Path) -> None:
@@ -1095,3 +1095,46 @@ def test_a_cancel_while_files_are_put_aside_keeps_the_finished_copy(
         copying.ARCHIVE_NAME,
         copying.README_NAME,
     ]
+
+
+@pytest.mark.usefixtures("swept")
+@pytest.mark.parametrize("enough", [True, False])
+def test_the_installer_gives_its_room_to_the_files_beside_the_copy(
+    vaults: Vaults,
+    panel: Path,
+    stick: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    enough: bool,
+) -> None:
+    name = "\u00e9" * 130 + ".md" if sys.platform == "win32" else "Pourquoi ?.md"
+    (vaults.vault / name).write_bytes(bytes(600 * 1024 if enough else 4 * 1024**2))
+    made = tmp_path / copying.INSTALLER_NAME
+    made.write_bytes(bytes(2 * 1024**2))
+    monkeypatch.setattr(copying, "installer_here", lambda: made)
+    capacity = 2 * 1024**2 + 400 * 1024
+    real = shutil.disk_usage
+
+    def usage(path: Any) -> Any:
+        answer = real(path)
+        if str(stick) not in str(path):
+            return answer
+        used = sum(item.stat().st_size for item in stick.rglob("*") if item.is_file())
+        return answer._replace(free=max(0, capacity - used))
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+
+    done = copy_to(panel, stick)
+    folder = only_folder(stick)
+
+    assert done["status"] == "done"
+    if enough:
+        assert (done["aside"], done["installer"], done["missing"]) == (1, False, [])
+        assert not (folder / copying.INSTALLER_NAME).exists()
+        assert "releases/latest" in _text(folder)
+        assert 'Double-click "Datacron-Setup.exe"' not in _text(folder)
+    else:
+        # Without the installer they would not fit either: it stays.
+        assert (done["aside"], done["installer"]) == (0, True)
+        assert [row["name"] for row in done["missing"]] == [f"docs/{name}"]
+        assert (folder / copying.INSTALLER_NAME).is_file()

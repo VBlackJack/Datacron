@@ -38,7 +38,8 @@ simple ZIP de tous les fichiers qu'il arrive à lire.
 
 Un fichier dont l'archive habituelle ne peut pas prendre le nom (un nom très long, ou contenant `?`
 ou `:`) n'est pas laissé de côté : il va dans `Datacron-files.zip`, à côté de la copie, sous un nom
-que tous les ordinateurs savent écrire.
+que tous les ordinateurs savent écrire. Quand le disque n'a pas la place, ou si tu choisis de
+laisser ces fichiers de côté, la page et le texte sur le disque les nomment comme non copiés.
 
 Sous macOS et Linux, un disque n'est choisi pour toi que si le système dit qu'il est amovible ;
 quand le système ne dit rien, un disque monté sous `/media` ou `/run/media` compte aussi. Les

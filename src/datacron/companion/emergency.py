@@ -92,7 +92,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
@@ -124,7 +124,7 @@ from datacron.backup.emergency import (
 )
 
 # The two modules import each other, as with the archives: taken as a module.
-from datacron.companion import api
+from datacron.companion import api, backups
 from datacron.companion.folders import CompanionRefusalError
 from datacron.config_contract import read_companion_profile
 from datacron.core.config import Settings
@@ -192,6 +192,8 @@ class _Job(threading.Thread):
         self.done = self.total = self.count = 0
         self.stop = threading.Event()
         self.final = False
+        # Guards ``final`` and ``stop`` together: a cancel decides on one, sets the other.
+        self._gate = threading.Lock()
         self.moved = self.step_started = time.monotonic()
         self.outcome: dict[str, Any] = {}
         self.reason = ""
@@ -221,7 +223,16 @@ class _Job(threading.Thread):
         self.count = count
 
     def sealed(self) -> None:
-        self.final = True
+        """The copy has its name: a cancel that came too late for it stops nothing."""
+        with self._gate:
+            self.final = True
+            self.stop.clear()
+
+    def cancel(self) -> None:
+        """Ask the copy to stop, while there is something left that may be stopped."""
+        with self._gate:
+            if self.status == "running" and self.stoppable:
+                self.stop.set()
 
     def run(self) -> None:
         asked = self.asked
@@ -471,6 +482,11 @@ def _measure(context: _Context, vault: Path) -> dict[str, Any]:
         found = api._found_backup(base)
     except (OSError, ValueError):
         found = None
+    profile = None
+    if found is not None:
+        # A copy that failed a check made by this panel is never one to take.
+        sound = [record for record in found[1].archives if backups._sound(record)]
+        profile = replace(found[1], archives=sound)
     now = datetime.now().astimezone()
     rows: list[dict[str, Any]] = []
     for disk in disks:
@@ -479,7 +495,7 @@ def _measure(context: _Context, vault: Path) -> dict[str, Any]:
             may = "space"
         elif measured and size > _FAT_LIMIT and disk.system.upper() in FAT_SYSTEMS:
             may = "fat32"
-        usual = usual_backup_on(disk.root, base, None if found is None else found[1])
+        usual = usual_backup_on(disk.root, profile)
         rows.append(
             {
                 "id": str(disk.root),
@@ -580,8 +596,8 @@ async def cancel_emergency_copy(
 ) -> dict[str, Any]:
     """Ask a running copy to stop. No question is asked and nothing else is checked."""
     job = _SLOT.job
-    if job is not None and job.status == "running" and job.stoppable:
-        job.stop.set()
+    if job is not None:
+        job.cancel()
     return await get_emergency_progress(profile_path=profile_path)
 
 
