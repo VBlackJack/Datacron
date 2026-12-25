@@ -6908,7 +6908,8 @@ function restoreEndFacts(result) {
   }
   const renamed = result.renamed;
   if (renamed && renamed.count) {
-    facts.push(pluralText("restore.renamed", renamed.count, { names: restoreNames(renamed, true) }));
+    const names = restoreNames(renamed, true);
+    facts.push(pluralText("restore.renamed", renamed.count, { names: names }));
   }
   if (result.too_long) facts.push(pluralText("restore.too_long", result.too_long, {}));
   if (result.aside) {

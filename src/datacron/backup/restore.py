@@ -286,16 +286,16 @@ def import_archive(
 
     For a caller that someone waits for: ``check`` is called before each file of both
     passes and each of their chunks, ``on_file`` once per file of each pass,
-    ``on_write`` when the first file is about to be written, and ``between_moves`` before the move into place and between two of its
-    tries; either may raise to stop. A move that the system refuses is tried again for
+    ``on_write`` when the first file is about to be written, and ``between_moves`` before
+    the move into place and between two of its tries; ``check`` and ``between_moves``
+    may raise to stop. A move that the system refuses is tried again for
     ``move_seconds``.
     """
     ensure_writable(settings)
     source = archive.expanduser().resolve()
     # Given only when asked for: without it, both passes are called as they always were.
-    watched = {} if check is None else {"check": check}
-    if on_file is not None:
-        watched["on_file"] = on_file
+    asked = (("check", check), ("on_file", on_file))
+    watched = {name: call for name, call in asked if call is not None}
     manifest = verify_archive(source, **watched)
     if manifest.layout == LAYOUT_DUAL and memory_vault is None:
         raise BackupError("backup.error.memory_target_required")

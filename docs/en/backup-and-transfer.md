@@ -55,7 +55,8 @@ disk that holds the copy, and the control panel (**Datacron Companion**). No com
    `Datacron-Setup.exe` from the folder of the copy (or download it from the
    [latest release](https://github.com/VBlackJack/datacron/releases/latest)), keep what is
    proposed, and tick **Open Datacron Companion** on the last page.
-3. On the **Home** page, press **Get my notes back from a copy**.
+3. On the **Home** page, press **Get my notes back from a copy**. If the page is in French, first
+   choose **English** in the list **Langue**, at the foot of the menu.
 4. A copy is already chosen: the newest one that holds your own notes, complete or not. Check it in
    the list. The new folder is already filled in.
 5. Press **Put my notes back**. Leave the disk plugged in and Datacron open while it runs. You can
@@ -81,7 +82,8 @@ sync program.
 **After Use these notes**, the panel uses these folders and updates its search index. Connect your
 AI assistants on the **MCP Clients** page, including those that were already connected to another
 folder. Configure the regular backups again: their settings do not travel. If your assistants also
-wrote in other folders, see step 6 of [Move to another computer](#move-to-another-computer).
+wrote in other folders, add those folders to `DATACRON_WRITE_PATHS` in the Datacron entry of each
+assistant; the entry on the first computer holds the list.
 **Open the git repositories of the notes only if you trust whoever made the copy**: a git
 configuration or a hook can start a program.
 
@@ -91,11 +93,12 @@ that ZIP and copy them yourself.
 **If something goes wrong**, the page says what to do:
 
 - the copy was made by a newer Datacron: it is good. Run the `Datacron-Setup.exe` beside it, or
-  install the latest version, then come back;
+  install the latest version. Do not tick **Open Datacron Companion** on its last page: open the
+  panel from the Start menu, so that it keeps the folders it uses today;
 - the copy is damaged: choose another one;
 - the folder holds only a plain `Datacron-files.zip`: Datacron does not put it back. Extract it
-  with File Explorer into the folder the page gives, then choose the extracted folders on the
-  **Vaults & Index** page;
+  with File Explorer into the new folder that its line names, then type the folders that the line
+  gives on the **Vaults & Index** page;
 - files are in place but their paths are too long for this Windows: before you press
   **Use these notes**, either allow [long paths](#long-paths-on-windows) and restart, or put the
   notes into a shorter folder. For that, press **Close**, then **Get my notes back from a copy**,
@@ -105,7 +108,7 @@ that ZIP and copy them yourself.
 **Closing the panel's browser window does not stop a restore.** Closing Datacron itself does.
 
 **If the computer stopped during a restore:** open Datacron again and press **Get my notes back from
-a copy**. When all the files had arrived, the page offers **Use these notes**. Otherwise press
+a copy**. When the restore had finished, the page offers **Use these notes**. Otherwise press
 **Put my notes back** again: the copy is intact, and the new folder is then `Datacron 2`. The
 unfinished folder `Datacron` holds a folder whose name starts with `.dc-import-` (hidden on macOS
 and Linux): you can delete that unfinished `Datacron` folder once your notes are back.
@@ -576,7 +579,7 @@ receives nothing from **Back up now** until you accept it on the card.
 
 #### Which copy to restore
 
-The panel offers one copy, marked **offered for a restore**: it is complete, its file is found, and
+For the command line, the list marks one copy **offered for a restore**: it is complete, its file is found, and
 its last check did not fail. When it is not the newest backup, the panel gives the date of the
 newest one and why it is not offered. Offered does not mean checked: check it before you rely on it.
 
@@ -614,7 +617,8 @@ The panel says so, gives the reason, and shows no command.
 - Not in this folder: it was written on another disk under the same path, or before the folder was
   emptied. Plug in the disk that holds the copy, if there is one.
 - Failed check: do not restore that copy. You can check it again from its row.
-- Incomplete: see [When an archive is incomplete](#when-an-archive-is-incomplete).
+- Incomplete: **Get my notes back from a copy** can still put back what it holds. See also
+  [When an archive is incomplete](#when-an-archive-is-incomplete).
 
 **Back up now** saves what the vault holds today. It does not bring back what the vault has lost.
 

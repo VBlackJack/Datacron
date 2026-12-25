@@ -85,8 +85,8 @@ ou envoyé sur internet par un programme de synchronisation.
 **Après Utiliser ces notes**, le panneau utilise ces dossiers et met à jour son index de recherche.
 Relie tes assistants IA sur la page **Clients MCP**, y compris ceux qui étaient déjà reliés à un
 autre dossier. Configure de nouveau les sauvegardes régulières : leurs réglages ne voyagent pas. Si
-tes assistants écrivaient aussi dans d'autres dossiers, voir l'étape 6 de
-[Changer d'ordinateur](#changer-dordinateur). **N'ouvre les dépôts git des notes que si tu fais
+tes assistants écrivaient aussi dans d'autres dossiers, ajoute-les à `DATACRON_WRITE_PATHS` dans
+l'entrée Datacron de chaque assistant ; l'entrée du premier ordinateur en donne la liste. **N'ouvre les dépôts git des notes que si tu fais
 confiance à qui a fait la copie** : une configuration git ou un hook peut lancer un programme.
 
 **Les fichiers qui ne sont pas remis en place :** ceux de `Datacron-files.zip`, quand il est à côté
@@ -95,11 +95,13 @@ de la copie. Ouvre ce ZIP et copie-les toi-même.
 **Si quelque chose ne va pas**, la page dit quoi faire :
 
 - la copie a été faite par un Datacron plus récent : elle est bonne. Lance le `Datacron-Setup.exe`
-  qui est à côté, ou installe la dernière version, puis reviens ;
+  qui est à côté, ou installe la dernière version. Ne coche pas **Ouvrir Datacron Companion** à sa
+  dernière page : ouvre le panneau depuis le menu Démarrer, il garde ainsi les dossiers qu'il utilise
+  aujourd'hui ;
 - la copie est abîmée : choisis-en une autre ;
 - le dossier ne contient qu'un simple `Datacron-files.zip` : Datacron ne le remet pas en place.
-  Extrais-le avec l'Explorateur de fichiers dans le dossier que la page donne, puis choisis les
-  dossiers extraits sur la page **Vaults & Index** ;
+  Extrais-le avec l'Explorateur de fichiers dans le nouveau dossier que sa ligne nomme, puis tape
+  sur la page **Vaults & Index** les dossiers que la ligne donne ;
 - des fichiers sont en place mais leurs chemins sont trop longs pour ce Windows : avant d'appuyer
   sur **Utiliser ces notes**, autorise les [chemins longs](#les-chemins-longs-sous-windows) et
   redémarre, ou remets les notes dans un dossier plus court. Pour cela, appuie sur **Fermer**, puis
@@ -109,7 +111,7 @@ de la copie. Ouvre ce ZIP et copie-les toi-même.
 **Fermer la fenêtre du navigateur n'arrête pas une restauration.** Fermer Datacron lui-même, si.
 
 **Si l'ordinateur s'est arrêté pendant une restauration :** rouvre Datacron et appuie sur
-**Retrouver mes notes depuis une copie**. Quand tous les fichiers étaient arrivés, la page propose
+**Retrouver mes notes depuis une copie**. Quand la restauration était finie, la page propose
 **Utiliser ces notes**. Sinon appuie de nouveau sur **Remettre mes notes en place** : la copie est
 intacte, et le nouveau dossier est alors `Datacron 2`. Le dossier inachevé `Datacron` contient un
 dossier dont le nom commence par `.dc-import-` (masqué sous macOS et Linux) : tu peux supprimer ce
@@ -617,7 +619,7 @@ ne reçoit rien de **Sauvegarder maintenant** tant que tu ne l'as pas accepté s
 
 #### Quelle copie restaurer
 
-Le panneau propose une seule copie, marquée **proposée pour une restauration** : elle est complète,
+Pour la ligne de commande, la liste marque une copie **proposée pour une restauration** : elle est complète,
 son fichier est trouvé, et sa dernière vérification n'a pas échoué. Quand ce n'est pas la sauvegarde
 la plus récente, le panneau donne la date de la plus récente et la raison pour laquelle elle n'est
 pas proposée. Proposée ne veut pas dire vérifiée : vérifie-la avant de compter dessus.
@@ -659,7 +661,8 @@ Le panneau le dit, en donne la raison, et n'affiche aucune commande.
   dossier ne soit vidé. Branche le disque qui porte la copie, s'il y en a un.
 - Vérification en échec : ne restaure pas cette copie. Tu peux la vérifier à nouveau depuis sa
   ligne.
-- Incomplète : voir [Quand une archive est incomplète](#quand-une-archive-est-incomplète).
+- Incomplète : **Retrouver mes notes depuis une copie** peut tout de même remettre en place ce
+  qu'elle contient. Voir aussi [Quand une archive est incomplète](#quand-une-archive-est-incomplète).
 
 **Sauvegarder maintenant** enregistre ce que le vault contient aujourd'hui. Cela ne fait pas revenir
 ce que le vault a perdu.
