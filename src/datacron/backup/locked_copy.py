@@ -204,10 +204,11 @@ def _flush_published(target: Path) -> None:
     Its bytes were flushed and read back before the rename. A sync client or a scanner
     that only keeps it open is therefore no reason to lose it.
     """
+    system: str = sys.platform
     try:
         with_windows_retry(bound(flush_file, target), path=target, action="flush of the copy")
     except OSError as exc:
-        if not (sys.platform == "win32" and isinstance(exc, PermissionError)):
+        if not (system == "win32" and isinstance(exc, PermissionError)):
             with suppress(OSError):  # it must not hide what failed
                 openable_path(target).unlink()
             raise
