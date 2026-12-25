@@ -26,6 +26,7 @@ import shutil
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Final
 from uuid import uuid4
@@ -63,7 +64,14 @@ from datacron.core.paths import (
 )
 from datacron.installers.env_merge import ENV_MEMORY_ROOT, ENV_VAULT_ROOT
 
-__all__ = ["ImportResult", "check_target", "import_archive", "live_roots", "role_path"]
+__all__ = [
+    "ImportResult",
+    "check_target",
+    "import_archive",
+    "live_roots",
+    "role_path",
+    "temporary_folders",
+]
 
 _TEMPORARY_PREFIX: Final[str] = ".dc-import-"
 _TEMPORARY_ID_CHARS: Final[int] = 8
@@ -179,18 +187,32 @@ def _create_parents(folder: Path, created: list[Path]) -> None:
         created.append(path)
 
 
-def _move(source: Path, target: Path, seconds: float, between: Callable[[], None]) -> None:
-    """Rename a folder, trying again for ``seconds`` while the system holds a file of it."""
+def temporary_folders(place: Path) -> list[Path]:
+    """Return the folders of ``place`` that a restore extracts into and has not removed."""
+    try:
+        with os.scandir(extended_length_path(place)) as scan:
+            return [Path(entry.path) for entry in scan if _TEMPORARY_NAME.fullmatch(entry.name)]
+    except OSError:
+        return []
+
+
+def _patiently(action: Callable[[], None], seconds: float, between: Callable[[], None]) -> None:
+    """Run ``action``, trying again for ``seconds`` while the system holds what it moves."""
     deadline = time.monotonic() + seconds
     while True:
         try:
-            replace_with_windows_retry(source, target)
+            action()
             return
         except PermissionError:
             if time.monotonic() >= deadline:
                 raise
         between()
         time.sleep(_MOVE_PAUSE_SECONDS)
+
+
+def _move(source: Path, target: Path, seconds: float, between: Callable[[], None]) -> None:
+    """Rename a folder, patiently."""
+    _patiently(partial(replace_with_windows_retry, source, target), seconds, between)
 
 
 def _commit(moves: list[tuple[Path, Path]], seconds: float, between: Callable[[], None]) -> None:
@@ -200,7 +222,8 @@ def _commit(moves: list[tuple[Path, Path]], seconds: float, between: Callable[[]
         for temporary, target in moves:
             existed = target.is_dir()
             if existed:
-                target.rmdir()  # refuses a folder that stopped being empty
+                # Refuses a folder that stopped being empty.
+                _patiently(target.rmdir, seconds, between)
             try:
                 _move(temporary, target, seconds, between)
             except BaseException:
