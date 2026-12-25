@@ -311,8 +311,10 @@ looks = [listed([row()], { looking: true, target: "" })];
 await click("btn-restore-again");
 out.listed = said("restore-slow");
 out.start = start();
+await click("btn-restore-start");
+out.pressed = [screen().error, sent("/api/restore/start").length];
 await type("inp-restore-target", "/home/a/New");
-out.typed = start();
+out.typed = [start(), screen().error];
 """,
     )
     words = _words(language)
@@ -324,8 +326,9 @@ out.typed = start();
     assert out["slow"]["now"] == words["slow"]
     assert out["slow"]["facts"] == ""
     assert out["listed"] == words["slow"]
-    assert out["start"]["enabled"] is False
-    assert out["typed"]["enabled"] is True
+    assert out["start"]["enabled"] is True
+    assert out["pressed"] == [words["target_empty"], 0]
+    assert out["typed"] == [{"shown": True, "enabled": True}, ""]
 
 
 @needs_node
@@ -340,6 +343,7 @@ def test_a_typed_path_is_looked_at_and_a_folder_waits_for_a_choice(
 await open();
 looks = [listed([row()], { chosen: null, also: { path: "/nowhere", kind: "missing" } })];
 await type("inp-restore-path", "/nowhere");
+await click("btn-restore-start");
 out.missing = screen();
 await click("btn-restore-start");
 out.none = sent("/api/restore/start").length;
@@ -350,6 +354,8 @@ out.folder = sent("/api/restore/start").length;
 looks = [listed([row(), older()], { chosen: "/disk/Datacron Backups/d.zip",
   also: { path: "/disk/Datacron Backups/d.zip", kind: "file" } })];
 byId("inp-restore-path").value = "/disk/Datacron Backups/d.zip";
+await click("btn-restore-start");
+out.read = sent("/api/restore/start").length;
 progress = [job()];
 await click("btn-restore-start");
 out.file = sent("/api/restore/start");
@@ -361,7 +367,7 @@ await settle();
     words = _words(language)
 
     assert out["missing"]["error"] == _fill(words["also_missing"], path="/nowhere")
-    assert (out["none"], out["folder"]) == (0, 0)
+    assert (out["none"], out["folder"], out["read"]) == (0, 0, 0)
     assert out["file"] == [
         {"archive": "/disk/Datacron Backups/d.zip", "target": "/home/a/Datacron"}
     ]

@@ -45,6 +45,11 @@ const pick = async (index) => {
   await settle();
 };
 const started_with = () => sent("/api/restore/start").map((body) => body.archive);
+const enter = async () => {
+  const event = { key: "Enter", preventDefault: () => {} };
+  (byId("inp-restore-path").listeners.keydown || []).forEach((fn) => fn(event));
+  await settle();
+};
 const STICK = "/stick/Datacron 1/Datacron-copy.zip";
 const OLD = "/disk/Datacron Backups/d.zip";
 """
@@ -66,10 +71,10 @@ looks = [listed([newer, row()])];
 hold();
 await click("btn-restore-again");
 out.looking = [screen().now, start().enabled];
-await click("btn-restore-start");
 progress = [job()];
-await free();
+await click("btn-restore-start");
 out.started = started_with();
+await free();
 progress = [done()];
 await settle();
 """,
@@ -88,6 +93,7 @@ def test_a_press_starts_the_path_of_the_field_and_no_other(tmp_path: Path) -> No
 await open();
 looks = [listed([row({ path: "/a.zip" })], { also: { path: "/a.zip", kind: "file" } })];
 await type("inp-restore-path", "/a.zip");
+await enter();
 looks = [listed([row({ path: "/b.zip" })], { also: { path: "/b.zip", kind: "file" } })];
 hold();
 byId("inp-restore-path").value = "/b.zip";
@@ -95,16 +101,19 @@ await click("btn-restore-start");
 const first = release;
 hold();
 await click("btn-restore-again");
-progress = [job()];
 first();
 await settle();
 await free();
+out.first = started_with();
+progress = [job()];
+await click("btn-restore-start");
 out.started = started_with();
 progress = [done()];
 await settle();
 """,
     )
 
+    assert out["first"] == []
     assert out["started"] == ["/b.zip"]
 
 
@@ -145,15 +154,19 @@ hold();
 await type("inp-restore-path", "/c.zip");
 out.during = [start(), screen().now];
 await click("btn-restore-start");
-progress = [job()];
 await free();
+out.first = started_with();
+progress = [job()];
+await click("btn-restore-start");
 out.started = started_with();
 progress = [done()];
 await settle();
 """,
     )
 
-    assert out["during"] == [{"shown": True, "enabled": True}, _words("en")["looking"]]
+    changed = _fill(_words("en")["field_changed"], button=_words("en")["start"])
+    assert out["during"] == [{"shown": True, "enabled": True}, changed]
+    assert out["first"] == []
     assert out["started"] == ["/c.zip"]
 
 
@@ -167,6 +180,7 @@ await open();
 looks = [listed([row(), older()], { chosen: null,
   also: { path: "/nowhere", kind: "missing" } })];
 await type("inp-restore-path", "/nowhere");
+await enter();
 out.missing = start();
 await pick(1);
 out.picked = [byId("inp-restore-path").value, start(), screen().error];
@@ -503,7 +517,7 @@ answers["/nowhere"] = listed([row(), older()], { chosen: null,
 await open();
 hold();
 await write("/nowhere");
-await fire("inp-restore-path", "change");
+await enter();
 await pick(1);
 out.picked = [start(), screen().error, checked()];
 await free();
@@ -534,6 +548,7 @@ answers["/disk"] = listed([row(), newer, older()], { chosen: FIRST,
 started = failed("target", { path: "/home/a/Datacron" }, { archive: OLD });
 await open();
 await type("inp-restore-path", "/disk");
+await enter();
 await pick(2);
 await press();
 await settle();
@@ -568,6 +583,8 @@ out.said = [screen().error, start().enabled, checked(), started_with()];
 await pick(0);
 out.picked = [byId("inp-restore-path").value, screen().error, start().enabled];
 await write("");
+await press();
+out.first = started_with();
 progress = [done()];
 await press();
 out.started = started_with();
@@ -577,11 +594,12 @@ out.started = started_with();
 
     assert out["said"] == [_fill(words["also_empty"], path="/empty"), False, [False], []]
     assert out["picked"] == ["/empty", "", True]
+    assert out["first"] == []
     assert out["started"] == ["/stick/Datacron 1/Datacron-copy.zip"]
 
 
 @needs_node
-def test_the_first_click_after_a_path_is_typed_starts_it(tmp_path: Path) -> None:
+def test_the_first_click_after_a_path_is_typed_looks_and_the_next_starts(tmp_path: Path) -> None:
     out = _run(
         tmp_path,
         "en",
@@ -597,6 +615,8 @@ await press();
 out.nowhere = [sent("/api/restore/look").length, started_with(), screen().error];
 await write("/c.zip");
 out.typed = [start(), checked(), screen().now];
+await press();
+out.first = started_with();
 progress = [done()];
 await press();
 out.started = started_with();
@@ -610,6 +630,7 @@ out.started = started_with();
         [False],
         _fill(words["field_changed"], button=words["start"]),
     ]
+    assert out["first"] == []
     assert out["started"] == ["/c.zip"]
 
 
@@ -669,8 +690,12 @@ out.started = started_with();
     )
     words = _words("en")
 
-    said = _fill(words["folder_shown"], button=words["start"])
-    assert out["first"] == [[], said, [False, True]]
+    head, tail = _fill(words["checked_now"], button=words["start"]).split("{copy}")
+    assert out["first"][0] == []
+    assert out["first"][1].startswith(head)
+    assert out["first"][1].endswith(tail)
+    assert "/disk/Datacron Backups" in out["first"][1]
+    assert out["first"][2] == [False, True]
     assert out["started"] == ["/disk/Datacron Backups/d.zip"]
 
 

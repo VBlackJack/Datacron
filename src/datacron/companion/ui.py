@@ -6234,6 +6234,8 @@ function drawRadios(view, boxId, group, rows, chosen, pick) {
       radio.value = row.value;
       radio.disabled = row.disabled;
       radio.addEventListener("change", () => pick(row.value));
+      // A radio already checked sends no change.
+      if (view.clicks) radio.addEventListener("click", () => pick(row.value));
       const text = document.createElement("span");
       text.textContent = row.text;
       label.appendChild(radio);
@@ -6777,11 +6779,15 @@ function wireEmergency() {
 // the state answers and works while another action runs; only the save of the folders
 // is an action of the page.
 let RESTORE_POLL_MS = 1000;
+let RESTORE_HOLD_MS = 2000;
+// What starts is the row checked. `pick` is the last row picked by hand or started,
+// `answered` the text of the field the list answers, `looking` the one being looked at.
 const RESTORE = {
-  open: false, look: null, pending: null, also: "", asked: 0, picked: null, job: null,
-  used: null, skipWaiting: false, targetTouched: false, error: "", starting: false,
-  stopping: false, saving: false, following: false, lost: false, busy: false, drawn: "",
-  folderShown: false
+  open: false, look: null, checked: null, pick: null, answered: null, looking: null,
+  asked: 0, shown: null, named: false, held: null, release: null, seen: false,
+  job: null, used: null, skipWaiting: false, targetTouched: false, noTarget: false,
+  error: "", starting: false, stopping: false, saving: false, following: false,
+  lost: false, busy: false, drawn: "", clicks: true
 };
 const restorePause = () => new Promise((resolve) => setTimeout(resolve, RESTORE_POLL_MS));
 const RESTORE_STEPS = {
@@ -6826,32 +6832,34 @@ function restoreStage() {
   return restoreWaiting() ? "waiting" : "choose";
 }
 
-// The one rule that says which copy starts: the button, the sentences and the press read
-// it. "path": this one. "problem": none, and why. "look": the field was changed since the
-// last look, so the press looks first.
-function restoreAnswer() {
+function restoreUsable(path) {
+  return RESTORE.look.copies.some((row) => row.path === path && row.state === "ok");
+}
+
+// The row an answer of a look checks. A picked copy that left checks no other one.
+function restoreToCheck() {
+  const look = RESTORE.look;
+  if (RESTORE.pick) return restoreUsable(RESTORE.pick) ? RESTORE.pick : null;
+  // For a typed path the server's choice counts only once its disk has answered.
+  if (look.typed && !look.also) return null;
+  return restoreUsable(look.chosen) ? look.chosen : null;
+}
+
+// Why the text answered has no row checked.
+function restoreWhy() {
   const look = RESTORE.look;
   const typed = restoreField("inp-restore-path");
-  const one = (path) => ({ path: path, problem: "", look: false });
-  const none = (problem) => ({ path: null, problem: problem || "", look: false });
-  const first = { path: null, problem: "", look: true };
-  if (!look) return first;
-  const usable = (path) => look.copies.some((row) => row.path === path && row.state === "ok");
-  // A row picked by hand: a change of the field forgets it.
-  if (RESTORE.picked) {
-    return usable(RESTORE.picked) ? one(RESTORE.picked)
-      : none(i18nText("restore.chosen_gone"));
-  }
-  if (look.typed !== typed) return first;
-  if (!typed) return usable(look.chosen) ? one(look.chosen) : none();
+  if (!look || RESTORE.checked || typed !== RESTORE.answered) return "";
+  if (RESTORE.pick && !restoreUsable(RESTORE.pick)) return i18nText("restore.chosen_gone");
+  if (!typed || typed !== look.typed) return "";
   const also = look.also;
-  if (!also) return none(i18nText("restore.slow"));
+  if (!also) return i18nText("restore.slow");
   const words = { path: also.path };
-  if (also.kind === "missing") return none(restoreText("restore.also_missing", words));
-  if (also.failed) return none(restoreText("restore.also_failed", words));
-  if (usable(look.chosen)) return one(look.chosen);
-  return none(also.kind === "folder" ? restoreText("restore.also_empty", words)
-    : restoreText("restore.also_unusable", words));
+  if (also.kind === "missing") return restoreText("restore.also_missing", words);
+  if (also.failed) return restoreText("restore.also_failed", words);
+  if (restoreUsable(look.chosen)) return "";
+  return restoreText(also.kind === "folder" ? "restore.also_empty"
+    : "restore.also_unusable", words);
 }
 
 // The folders of a plain ZIP, each with the field of the Vaults page that takes it.
@@ -7027,18 +7035,33 @@ function restoreBar(job) {
     });
 }
 
-// Said aloud once the look has ended: what was found, or what to do.
-function restoreFound() {
+// The copy now checked, named where the person has not chosen it.
+function restoreNamed() {
+  const row = RESTORE.named &&
+    RESTORE.look.copies.find((one) => one.path === RESTORE.checked);
+  if (!row) return "";
+  const copy = (row.created ? formatWhen(row.created) : row.name) + ", " +
+    (row.disk || row.folder);
+  return restoreText("restore.checked_now",
+    { copy: copy, button: i18nText("restore.start") });
+}
+
+// The live line while the copy is chosen.
+function restoreChoosing() {
   const look = RESTORE.look;
-  if (!look) return RESTORE.error ? "" : i18nText("restore.looking");
+  const typed = restoreField("inp-restore-path");
+  const looking = i18nText("restore.looking");
+  if (!look) return RESTORE.error ? "" : looking;
+  if (typed === RESTORE.looking) return looking;
+  if (typed !== RESTORE.answered) {
+    return restoreText("restore.field_changed", { button: i18nText("restore.start") });
+  }
+  const named = restoreNamed();
+  if (named) return named;
   const count = look.copies.length;
   if (!count) return i18nText(look.looking ? "restore.slow" : "restore.none");
   if (!look.copies.some((row) => row.state === "ok")) return i18nText("restore.none_usable");
-  const answer = restoreAnswer();
-  if (answer.look) {
-    return restoreText("restore.field_changed", { button: i18nText("restore.start") });
-  }
-  return answer.path ? pluralText("restore.found_chosen", count, {})
+  return RESTORE.checked ? pluralText("restore.found_chosen", count, {})
     : pluralText("restore.found", count, {});
 }
 
@@ -7052,10 +7075,19 @@ function renderRestoreForm(shown) {
   const copies = shown && look ? look.copies : [];
   showIf("restore-form", shown && Boolean(look));
   showIf("restore-copies", Boolean(copies.length));
+  const box = document.getElementById("restore-copy-rows");
+  const radios = () => Array.from(box.children || []).map((label) => label.children[0]);
+  const had = radios().find((radio) => radio === document.activeElement);
   drawRadios(RESTORE, "restore-copy-rows", "restore-copy",
     copies.map((row) => ({ value: row.path, text: restoreRowText(row),
       disabled: row.state !== "ok" })),
-    shown ? restoreAnswer().path : null, pickCopy);
+    RESTORE.checked, pickCopy);
+  // A redraw takes the focus with it: it goes back to its row, else to the title.
+  if (had) {
+    const now = radios().find((radio) => radio.value === had.value);
+    if (!now || now.disabled) document.getElementById("restore-title").focus();
+    else if (now !== had) now.focus();
+  }
   setLine("restore-slow", look && look.looking && look.copies.length
     ? i18nText("restore.slow") : "");
   document.getElementById("restore-path-hint").textContent =
@@ -7068,15 +7100,14 @@ function renderRestoreForm(shown) {
   document.getElementById("restore-target-hint").textContent = i18nText(hint);
 }
 
-// A row picked by hand is the copy asked for. The field keeps what was typed.
+// A row picked by hand, even the one checked, answers the text of the field. A look
+// still running was asked before it: its answer is dropped.
 function pickCopy(path) {
-  RESTORE.picked = path;
-  RESTORE.folderShown = false;
-  // A look still running was asked before this choice: its answer is dropped.
-  if (RESTORE.pending) {
-    RESTORE.asked += 1;
-    RESTORE.pending = null;
-  }
+  RESTORE.checked = RESTORE.pick = RESTORE.shown = path;
+  RESTORE.answered = restoreField("inp-restore-path");
+  RESTORE.asked += 1;
+  RESTORE.looking = null;
+  RESTORE.named = false;
   renderRestore();
 }
 
@@ -7118,8 +7149,7 @@ function renderRestore() {
   const running = stage === "running";
   const lost = running && RESTORE.lost;
   const choosing = shown && !readOnly && (stage === "choose" || stage === "ended");
-  const answer = restoreAnswer();
-  const problem = choosing ? answer.problem : "";
+  const problem = choosing ? restoreWhy() : "";
   let shownResult = null;
   setLine("restore-title", i18nText(RESTORE_TITLES[stage]));
   let now = "";
@@ -7148,21 +7178,19 @@ function renderRestore() {
   } else if (stage === "ended") {
     now = restoreOutcome(job)[0];
     facts = restoreEndedFacts(job);
+    // The line keeps the failure: what the look says is under it.
+    if (RESTORE.looking !== null && !RESTORE.look) facts.push(i18nText("restore.looking"));
+    else if (restoreNamed()) facts.push(restoreNamed());
     detail = (job.params || {}).detail || "";
   } else {
-    if (RESTORE.pending) {
-      now = i18nText("restore.looking");
-    } else if (RESTORE.folderShown) {
-      now = restoreText("restore.folder_shown", { button: i18nText("restore.start") });
-    } else {
-      now = restoreFound();
-    }
+    now = restoreChoosing();
     if (RESTORE.look && !look.copies.length && !look.looking && onWindows()) {
       facts = [i18nText("restore.none_locked")];
     }
   }
   sayLine("restore-now", now);
-  sayLine("restore-error", RESTORE.error || problem);
+  sayLine("restore-error", RESTORE.error ||
+    (RESTORE.noTarget ? i18nText("restore.target_empty") : problem));
   renderRestoreHelp(shown ? shownResult : null);
   showIf("restore-bar", running && !lost);
   if (running) restoreBar(job);
@@ -7174,9 +7202,9 @@ function renderRestore() {
   renderRestoreForm(choosing);
   const start = document.getElementById("btn-restore-start");
   start.hidden = !(choosing && RESTORE.look);
-  // While a look runs the button stays: its press waits for the answer.
-  start.disabled = RESTORE.starting || !restoreField("inp-restore-target") ||
-    (!RESTORE.pending && !answer.path && !answer.look);
+  const typed = restoreField("inp-restore-path");
+  start.disabled = RESTORE.starting || (typed === RESTORE.answered ? !RESTORE.checked
+    : typed === RESTORE.looking);
   const use = document.getElementById("btn-restore-use");
   use.hidden = !(shown && !readOnly && (stage === "done" || stage === "waiting"));
   use.disabled = RESTORE.saving;
@@ -7191,43 +7219,80 @@ function renderRestore() {
   showIf("btn-restore-close", shown && !running && !RESTORE.saving);
 }
 
-// What was typed is looked at too. A later look makes an earlier answer stale.
-function lookForCopies() {
+// A redraw under a held button, finger or Space would take the click away: the answer
+// waits for the release and then for the click, and never for long.
+function holdRestore(event) {
+  if (event && (event.type === "keydown" ? event.key !== " " : event.button > 0)) return;
+  if (RESTORE.held) return;
+  RESTORE.held = new Promise((resolve) => {
+    const timer = setTimeout(() => RESTORE.release(), RESTORE_HOLD_MS);
+    RESTORE.release = () => {
+      clearTimeout(timer);
+      RESTORE.held = RESTORE.release = null;
+      setTimeout(resolve, 0);
+    };
+  });
+}
+
+function applyLook(answer, typed, pressed) {
+  answer.typed = typed;
+  RESTORE.look = answer;
+  RESTORE.answered = typed;
+  RESTORE.checked = restoreToCheck();
+  const moved = Boolean(RESTORE.shown) && RESTORE.shown !== RESTORE.checked;
+  RESTORE.named = Boolean(RESTORE.checked) && (pressed || moved);
+  RESTORE.shown = RESTORE.checked || RESTORE.shown;
+  // A restore never used takes the place of the list with the first answer only.
+  if (!RESTORE.seen && !answer.waiting) RESTORE.skipWaiting = true;
+  RESTORE.seen = true;
+}
+
+// `way` is "press" or "enter" when the person asks for the text of the field. A later
+// look, a pick and a start make an earlier answer stale.
+function lookForCopies(way) {
   const asked = ++RESTORE.asked;
   const typed = restoreField("inp-restore-path");
-  RESTORE.folderShown = false;
-  RESTORE.also = typed;
+  // Another text: no row stays checked, and the former pick is not asked for.
+  if (typed !== RESTORE.answered || (way === "enter" && typed)) {
+    RESTORE.answered = RESTORE.checked = null;
+    RESTORE.named = false;
+    if (typed) RESTORE.pick = null;
+  }
+  RESTORE.looking = typed;
   RESTORE.error = "";
   RESTORE.busy = false;
-  const pending = (async () => {
+  const done = (async () => {
+    let answer = null;
+    let error = "";
     try {
-      const answer = await apiCall("/api/restore/look", "POST",
+      answer = await apiCall("/api/restore/look", "POST",
         typed ? { also: typed } : {}, true);
-      if (asked !== RESTORE.asked) return;
-      // The path this answer is about.
-      answer.typed = typed;
-      RESTORE.look = answer;
-      if (answer.job && !RESTORE.job) adoptRestoreJob(answer.job);
     } catch (err) {
-      if (asked !== RESTORE.asked) return;
-      RESTORE.error = panelError(err);
+      error = panelError(err);
     }
-    RESTORE.pending = null;
+    while (RESTORE.held) await RESTORE.held;
+    if (asked !== RESTORE.asked) return;
+    RESTORE.looking = null;
+    if (answer) {
+      applyLook(answer, typed, way === "press");
+      if (answer.job && !RESTORE.job) adoptRestoreJob(answer.job);
+    } else {
+      RESTORE.error = error;
+    }
     renderRestore();
   })();
-  RESTORE.pending = pending;
   renderRestore();
-  return pending;
+  return done;
 }
 
 // A look the person asks for leaves a failure behind: the list is shown again.
-function askForCopies() {
+function askForCopies(way) {
   const job = RESTORE.job;
   if (job && (job.status === "failed" || job.status === "stopped")) {
     RESTORE.job = null;
     apiCall("/api/restore/close", "POST", {}, true).catch(() => {});
   }
-  return lookForCopies();
+  return lookForCopies(way);
 }
 
 // Another window used or closed this ended restore: it is not shown any longer.
@@ -7247,25 +7312,31 @@ async function dropStaleRestore() {
 }
 
 function adoptRestoreJob(job) {
+  // A state read again shows the same failure: it is not a new one.
+  const known = Boolean(RESTORE.job && RESTORE.job.status === "failed");
   RESTORE.job = job;
   RESTORE.open = true;
   RESTORE.used = null;
   renderRestore();
   if (job.status === "running") followRestore();
-  else lookAfterFailure();
+  else lookAfterFailure(!known);
 }
 
-// After a failure another copy is chosen here, without starting over.
-function lookAfterFailure() {
+// After a failure another copy is chosen here, without starting over. The copy that
+// just failed as damaged is not checked nor asked for any longer.
+function lookAfterFailure(fresh) {
   const job = RESTORE.job;
-  if (!job || job.status === "done" || RESTORE.look || RESTORE.pending) return;
-  // The copy that just failed as damaged is not asked for any longer.
-  if (job.reason === "damaged" && RESTORE.picked === job.archive) RESTORE.picked = null;
-  lookForCopies();
+  if (!job || job.status === "done") return;
+  if (fresh && job.reason === "damaged") {
+    if (RESTORE.checked === job.archive) RESTORE.checked = null;
+    if (RESTORE.pick === job.archive) RESTORE.pick = null;
+    renderRestore();
+  }
+  if (!RESTORE.look && RESTORE.looking === null) lookForCopies();
 }
 
 async function announceRestoreEnd(inside) {
-  lookAfterFailure();
+  lookAfterFailure(true);
   await announceEnd(RESTORE, inside, "restore-title", restoreOutcome);
 }
 
@@ -7293,45 +7364,47 @@ async function showRunningJob(refusal) {
   renderRestore();
 }
 
-// The press: the rule of restoreAnswer, after a look when the field asks for one.
-async function restoreArchive() {
-  const typed = restoreField("inp-restore-path");
-  const before = restoreAnswer();
-  // The copy checked at the press stays the one, whatever a look still running answers.
-  if (RESTORE.pending && before.path) RESTORE.picked = before.path;
-  const picked = RESTORE.picked;
-  if (before.look && (!RESTORE.pending || typed !== RESTORE.also)) askForCopies();
-  // The button is disabled while it waits: the focus would be lost with it.
-  if (RESTORE.pending) document.getElementById("restore-now").focus();
-  while (RESTORE.pending) await RESTORE.pending;
-  // A row picked or a path changed meanwhile is another request than this press.
-  if (RESTORE.picked !== picked || restoreField("inp-restore-path") !== typed) return null;
-  const answer = restoreAnswer();
-  // A folder first looked at by this press shows which of its copies is checked.
-  const also = (RESTORE.look || {}).also;
-  if (before.look && answer.path && also && also.kind === "folder") {
-    RESTORE.folderShown = true;
-    return null;
+// A text not answered is only looked at: the next press starts what that look checks.
+async function pressRestore() {
+  if (RESTORE.starting) return;
+  if (restoreField("inp-restore-path") !== RESTORE.answered) {
+    const button = document.getElementById("btn-restore-start");
+    const line = document.getElementById("restore-now");
+    // The button is disabled while Datacron looks: the focus would be lost with it.
+    const had = document.activeElement === button;
+    const done = askForCopies("press");
+    if (had) line.focus();
+    await done;
+    if (had && document.activeElement === line && RESTORE.looking === null) {
+      (RESTORE.checked ? button : document.getElementById("restore-title")).focus();
+    }
+    return;
   }
-  return answer.path;
+  const target = restoreField("inp-restore-target");
+  if (!target) {
+    RESTORE.noTarget = true;
+    renderRestore();
+    document.getElementById("inp-restore-target").focus();
+  } else if (RESTORE.checked) {
+    await startRestore(RESTORE.checked, target);
+  }
 }
 
-async function startRestore() {
-  if (RESTORE.starting) return;
+async function startRestore(archive, target) {
   RESTORE.starting = true;
+  RESTORE.pick = archive;
+  RESTORE.asked += 1;
+  RESTORE.looking = null;
+  RESTORE.named = false;
+  RESTORE.error = "";
   renderRestore();
-  const archive = await restoreArchive();
-  const target = restoreField("inp-restore-target");
   let job = null;
-  if (archive && target) {
-    RESTORE.error = "";
-    try {
-      job = await apiCall("/api/restore/start", "POST",
-        { archive: archive, target: target }, true);
-    } catch (err) {
-      if (err.code === "job_running") await showRunningJob(panelError(err));
-      else RESTORE.error = panelError(err);
-    }
+  try {
+    job = await apiCall("/api/restore/start", "POST",
+      { archive: archive, target: target }, true);
+  } catch (err) {
+    if (err.code === "job_running") await showRunningJob(panelError(err));
+    else RESTORE.error = panelError(err);
   }
   RESTORE.starting = false;
   if (!job) {
@@ -7342,9 +7415,8 @@ async function startRestore() {
   }
   RESTORE.stopping = false;
   RESTORE.asked += 1;
-  RESTORE.pending = null;
   // The copies of before this restore are read again should it fail.
-  RESTORE.look = null;
+  RESTORE.look = RESTORE.checked = null;
   adoptRestoreJob(job);
   document.getElementById("restore-title").focus();
   // A very small copy can have ended before its first answer.
@@ -7408,9 +7480,10 @@ function useRestored() {
 function forgetRestore() {
   RESTORE.asked += 1;
   RESTORE.open = RESTORE.skipWaiting = RESTORE.targetTouched = false;
-  RESTORE.job = RESTORE.look = RESTORE.pending = RESTORE.picked = RESTORE.used = null;
-  RESTORE.error = RESTORE.also = "";
-  RESTORE.folderShown = false;
+  RESTORE.noTarget = RESTORE.named = RESTORE.seen = false;
+  RESTORE.job = RESTORE.look = RESTORE.used = RESTORE.looking = null;
+  RESTORE.checked = RESTORE.pick = RESTORE.answered = RESTORE.shown = null;
+  RESTORE.error = "";
   document.getElementById("inp-restore-path").value = "";
   document.getElementById("inp-restore-target").value = "";
 }
@@ -7437,12 +7510,23 @@ function openRestore() {
 }
 
 function wireRestore() {
-  const on = (id, act) => document.getElementById(id).addEventListener("click", act);
+  // The second click of a double click and a key held down are not a press.
+  const on = (id, act) => {
+    const button = document.getElementById(id);
+    button.addEventListener("click", (event) => {
+      if (!(event && event.detail > 1)) act();
+    });
+    button.addEventListener("keydown", (event) => {
+      if (event && event.repeat && ["Enter", " "].includes(event.key)) event.preventDefault();
+    });
+  };
+  const card = document.getElementById("restore-card");
+  card.addEventListener("pointerdown", holdRestore);
+  card.addEventListener("keydown", holdRestore);
   on("btn-restore-open", openRestore);
   on("home-cta-restore", openRestore);
-  on("btn-restore-start", startRestore);
-  // The field keeps the focus: a look started by leaving it would move the button away
-  // under the pointer, and the press would be lost. The press looks by itself.
+  on("btn-restore-start", pressRestore);
+  // A mouse press leaves the focus where it is: an erased folder is not filled under it.
   document.getElementById("btn-restore-start")
     .addEventListener("mousedown", (event) => event.preventDefault());
   on("btn-restore-use", useRestored);
@@ -7461,15 +7545,24 @@ function wireRestore() {
   });
   const path = document.getElementById("inp-restore-path");
   path.addEventListener("input", () => {
-    RESTORE.picked = null;
-    RESTORE.folderShown = false;
+    RESTORE.named = false;
     renderRestore();
   });
-  path.addEventListener("change", () => {
-    if (restoreField("inp-restore-path") !== RESTORE.also) askForCopies();
+  path.addEventListener("keydown", (event) => {
+    if (!event || event.key !== "Enter" || event.repeat || event.isComposing) return;
+    event.preventDefault();
+    askForCopies("enter");
   });
-  document.getElementById("inp-restore-target").addEventListener("input", () => {
+  const target = document.getElementById("inp-restore-target");
+  target.addEventListener("input", () => {
     RESTORE.targetTouched = true;
+    if (restoreField("inp-restore-target")) RESTORE.noTarget = false;
+    renderRestore();
+  });
+  // Left empty, the proposed folder comes back. A window left is not a field left.
+  target.addEventListener("blur", () => {
+    if (document.activeElement === target || restoreField("inp-restore-target")) return;
+    RESTORE.targetTouched = RESTORE.noTarget = false;
     renderRestore();
   });
   renderRestore();
@@ -9130,8 +9223,14 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   window.addEventListener("pointerdown", () => { POINTER_HELD = true; }, true);
   ["pointerup", "pointercancel", "dragend"].forEach((name) => {
-    window.addEventListener(name, () => { POINTER_HELD = false; }, true);
+    window.addEventListener(name, (event) => {
+      POINTER_HELD = false;
+      if (RESTORE.release && !(event && event.button > 0)) RESTORE.release();
+    }, true);
   });
+  window.addEventListener("keyup", (event) => {
+    if (RESTORE.release && event.key === " ") RESTORE.release();
+  }, true);
   const clearBtn = document.getElementById("btn-inbox-clear");
   clearBtn.addEventListener("click", () => runAction(clearBtn, async () => {
     clearInboxFilters();
