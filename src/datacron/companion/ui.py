@@ -602,6 +602,8 @@ _HTML_BODY: Final[str] = """
             hidden></progress>
           <p id="restore-amount" hidden></p>
           <div id="restore-facts" hidden></div>
+          <p id="restore-help" hidden><a class="link" id="restore-help-link" target="_blank"
+            rel="noopener noreferrer" data-i18n="home.backup_help_link"></a></p>
           <details id="restore-detail" hidden>
             <summary data-i18n="backups.details"></summary>
             <p id="restore-detail-text"></p>
@@ -5985,8 +5987,11 @@ function renderBackupList() {
   const hintKey = !restore ? "backups.restore_hidden"
     : (restore.separate_memory ? "backups.restore_hint_two" : "backups.restore_hint");
   if (none) {
-    hint.textContent = [formatText(i18nText("backups.restore_none"),
-      { date: formatWhen(list.newer.date), why: backupWhy(list.newer.why) }),
+    // An incomplete backup can still be put back by the block of the Home page.
+    const why = list.newer.why === "incomplete"
+      ? "backups.restore_none_incomplete" : "backups.restore_none";
+    hint.textContent = [formatText(i18nText(why), { date: formatWhen(list.newer.date),
+      why: backupWhy(list.newer.why), button: i18nText("restore.open") }),
     list.older ? i18nText("backups.restore_none_older") : "",
     comparedSentence(list.holding)].filter(Boolean).join(" ");
   } else {
@@ -6659,6 +6664,7 @@ async function dropJob(view, path, adopt, render) {
 }
 
 async function announceEmergencyEnd(inside) {
+  renderRestore();
   await announceEnd(EMERGENCY, inside, "emergency-now", emergencyOutcome);
 }
 
@@ -6774,7 +6780,7 @@ let RESTORE_POLL_MS = 1000;
 const RESTORE = {
   open: false, look: null, pending: null, also: "", asked: 0, picked: null, job: null,
   used: null, skipWaiting: false, targetTouched: false, error: "", starting: false,
-  stopping: false, saving: false, following: false, lost: false, drawn: ""
+  stopping: false, saving: false, following: false, lost: false, busy: false, drawn: ""
 };
 const restorePause = () => new Promise((resolve) => setTimeout(resolve, RESTORE_POLL_MS));
 const RESTORE_STEPS = {
@@ -6791,7 +6797,7 @@ const RESTORE_KINDS = {
 };
 const RESTORE_REASONS = {
   gone: "restore.fail_gone", online: "restore.fail_online", foreign: "restore.fail_foreign",
-  target: "restore.fail_target", other: "restore.fail_other"
+  target: "restore.fail_target", other: "restore.fail_other", aside: "restore.row_aside"
 };
 
 // The panel is on this computer: its browser says which system it is.
@@ -6827,6 +6833,20 @@ function restoreChosen() {
   return has(offered) ? offered : null;
 }
 
+// The folders of a plain ZIP, each with the field of the Vaults page that takes it.
+function restorePlainWay(row) {
+  const words = { page: i18nText("nav.vaults"), settings: i18nText("nav.settings") };
+  const target = (RESTORE.look || {}).target || "";
+  const folders = row.plain_folders || [];
+  const known = folders.includes("docs") &&
+    folders.every((name) => name === "docs" || name === "memory");
+  if (!target || !known) return restoreText("restore.row_plain_way", words);
+  const at = (name) => target + (target.includes("\\\\") ? "\\\\" : "/") + name;
+  Object.assign(words, { target: target, notes: at("docs"), memory: at("memory") });
+  return restoreText(folders.includes("memory")
+    ? "restore.row_plain_two" : "restore.row_plain_one", words);
+}
+
 // One sentence on why a row cannot be chosen, and the way on.
 function restoreRowWay(row) {
   const ways = [];
@@ -6838,8 +6858,7 @@ function restoreRowWay(row) {
     ways.push(i18nText(row.unreadable ? "restore.row_unreadable" : "restore.row_damaged"));
     if (!row.explorer_opens) ways.push(i18nText("restore.row_other_program"));
   } else if (row.state === "plain") {
-    ways.push(restoreText("restore.row_plain_way",
-      { page: i18nText("nav.vaults"), settings: i18nText("nav.settings") }));
+    ways.push(restorePlainWay(row));
   } else if (row.state === "online") {
     ways.push(i18nText("restore.row_online"));
   } else if (row.state === "foreign") {
@@ -6851,6 +6870,9 @@ function restoreRowWay(row) {
 function restoreRowText(row) {
   const words = { name: row.name, place: row.disk || row.folder,
     date: row.created ? formatWhen(row.created) : "" };
+  if (row.state === "aside") {
+    return restoreText("restore.row_undated", words) + " " + i18nText("restore.row_aside");
+  }
   const dated = words.date && RESTORE_KINDS[row.kind];
   const parts = [row.kind === "plain" ? restoreText("restore.row_plain", words)
     : restoreText(dated || "restore.row_undated", words)];
@@ -6860,18 +6882,25 @@ function restoreRowText(row) {
     parts.push(i18nText("restore.row_incomplete"));
   }
   if (row.own_notes === false) parts.push(i18nText("restore.row_memory_only"));
+  if (row.failed) parts.push(i18nText("restore.row_failed"));
   return parts.concat(restoreRowWay(row)).join(" ");
 }
 
-function restoreNames(part) {
+function restoreNames(part, renamed) {
   const names = part.names.join(", ");
   const more = part.count - part.names.length;
-  return more > 0 ? names + ". " + pluralText("emergency.missing_more", more, {}) : names;
+  if (more <= 0) return names;
+  // The new names are in no list: they are made while the files are written.
+  return renamed ? names + ", " + pluralText("restore.more_renamed", more, {})
+    : names + ". " + pluralText("emergency.missing_more", more, {});
 }
 
 // Before anything is used: the two folders, and what the copy could not give back.
 function restoreEndFacts(result) {
   const facts = [];
+  if (result.date) {
+    facts.push(restoreText("restore.copy_date", { date: formatWhen(result.date) }));
+  }
   if (result.memory) facts.push(i18nText("restore.two_folders"));
   const missing = result.missing;
   if (missing && missing.count) {
@@ -6879,7 +6908,7 @@ function restoreEndFacts(result) {
   }
   const renamed = result.renamed;
   if (renamed && renamed.count) {
-    facts.push(pluralText("restore.renamed", renamed.count, { names: restoreNames(renamed) }));
+    facts.push(pluralText("restore.renamed", renamed.count, { names: restoreNames(renamed, true) }));
   }
   if (result.too_long) facts.push(pluralText("restore.too_long", result.too_long, {}));
   if (result.aside) {
@@ -6915,6 +6944,8 @@ function restoreFailure(job) {
     now = restoreText("restore.fail_plain", { path: params.path, target: params.target,
       folders: (params.folders || []).join(", "), page: i18nText("nav.vaults") });
     facts.push(restoreText("restore.plain_settings", { page: i18nText("nav.settings") }));
+  } else if (job.reason === "target" && params.confined) {
+    now = i18nText("restore.confined");
   } else {
     now = restoreText(RESTORE_REASONS[job.reason] || "restore.fail_other", params);
     if (params.allowed) {
@@ -6927,7 +6958,8 @@ function restoreFailure(job) {
 // The first line of an ended restore, and how the status bar says it.
 function restoreOutcome(job) {
   if (job.status === "done") {
-    return [pluralText("restore.done", job.result.files, { folder: job.result.folder }), false];
+    const key = job.result.own_notes === false ? "restore.done_memory" : "restore.done";
+    return [pluralText(key, job.result.files, { folder: job.result.folder }), false];
   }
   if (job.status === "stopped") return [i18nText("restore.stopped"), false];
   return [restoreFailure(job).now, true];
@@ -6992,22 +7024,65 @@ function renderRestoreForm(shown) {
   drawRadios(RESTORE, "restore-copy-rows", "restore-copy",
     copies.map((row) => ({ value: row.path, text: restoreRowText(row),
       disabled: row.state !== "ok" })),
-    restoreChosen(), (path) => {
-      RESTORE.picked = path;
-      renderRestore();
-    });
+    restoreChosen(), pickCopy);
   setLine("restore-slow", look && look.looking && look.copies.length
     ? i18nText("restore.slow") : "");
   document.getElementById("restore-path-hint").textContent =
     i18nText(onWindows() ? "restore.path_hint_windows" : "restore.path_hint");
   const field = document.getElementById("inp-restore-target");
   if (look && !RESTORE.targetTouched) field.value = look.target;
-  document.getElementById("restore-target-hint").textContent = i18nText(
-    look && !look.target && !RESTORE.targetTouched
-      ? "restore.target_none" : "restore.target_hint");
+  let hint = "restore.target_hint";
+  if (look && look.confined) hint = "restore.confined";
+  else if (look && !look.target && !RESTORE.targetTouched) hint = "restore.target_none";
+  document.getElementById("restore-target-hint").textContent = i18nText(hint);
+}
+
+// A row picked by hand is the copy asked for: the path typed before no longer is.
+function pickCopy(path) {
+  RESTORE.picked = path;
+  const field = document.getElementById("inp-restore-path");
+  if (field.value) {
+    field.value = RESTORE.also = "";
+    if (RESTORE.look) Object.assign(RESTORE.look, { typed: "", also: null });
+  }
+  renderRestore();
+}
+
+// Why the path typed starts nothing, once it has been looked at.
+function restorePathProblem() {
+  const look = RESTORE.look;
+  const typed = restoreField("inp-restore-path");
+  if (!look || !look.also || look.typed !== typed || typed !== RESTORE.also) return "";
+  const words = { path: look.also.path };
+  if (look.also.kind === "missing") return restoreText("restore.also_missing", words);
+  return look.also.kind === "folder" && !restoreChosen()
+    ? restoreText("restore.also_empty", words) : "";
+}
+
+// The count follows what the panel knows now, not what it knew at the press.
+function restoreUsedText() {
+  if (STATE_OLD) return i18nText("restore.used_unread");
+  const stats = ((APP_STATE && APP_STATE.readiness) || {}).index_stats || {};
+  const count = stats.note_count || 0;
+  if (count) return pluralText("restore.searchable", count, {});
+  return restoreText("restore.search_later",
+    { page: i18nText("nav.vaults"), button: i18nText("home.cta_sync") });
+}
+
+// The long paths are explained in the help page, in the language of the panel.
+function renderRestoreHelp(result) {
+  showIf("restore-help", Boolean(result && result.too_long));
+  document.getElementById("restore-help-link").setAttribute("href", BACKUP_HELP_URL.replace(
+    "{lang}", document.documentElement.lang === "fr" ? "fr" : "en") +
+    "#" + i18nText("restore.help_anchor"));
 }
 
 function renderRestore() {
+  // The other copy or restore that was in the way has ended.
+  if (RESTORE.busy && !(EMERGENCY.job && EMERGENCY.job.status === "running")) {
+    RESTORE.busy = false;
+    RESTORE.error = "";
+  }
   const job = RESTORE.job;
   const look = RESTORE.look || {};
   const stage = restoreStage();
@@ -7023,6 +7098,8 @@ function renderRestore() {
   const lost = running && RESTORE.lost;
   const choosing = shown && !readOnly && (stage === "choose" || stage === "ended");
   const typed = restoreField("inp-restore-path");
+  const problem = choosing ? restorePathProblem() : "";
+  let shownResult = null;
   setLine("restore-title", i18nText(RESTORE_TITLES[stage]));
   let now = "";
   let facts = [];
@@ -7030,17 +7107,21 @@ function renderRestore() {
   if (lost) {
     now = i18nText("restore.lost");
   } else if (running) {
-    now = i18nText(RESTORE_STEPS[job.step]);
+    now = i18nText(job.stopping || RESTORE.stopping
+      ? "restore.cancelling" : RESTORE_STEPS[job.step]);
     facts = restoreRunningFacts();
   } else if (stage === "done") {
     now = restoreOutcome(job)[0];
-    facts = restoreEndFacts(job.result);
+    shownResult = job.result;
+    facts = restoreEndFacts(shownResult);
   } else if (stage === "waiting") {
-    now = restoreText("restore.waiting", { folder: restoreWaiting().folder,
-      date: formatWhen(look.waiting_date) });
-    facts = restoreEndFacts(restoreWaiting());
+    shownResult = look.waiting_result || restoreWaiting();
+    now = restoreText(shownResult.own_notes === false
+      ? "restore.waiting_memory" : "restore.waiting",
+    { folder: restoreWaiting().folder, date: formatWhen(look.waiting_date) });
+    facts = restoreEndFacts(shownResult);
   } else if (stage === "used") {
-    now = RESTORE.used.now;
+    now = restoreUsedText();
     facts = restoreSearchFacts();
     detail = RESTORE.used.detail;
   } else if (stage === "ended") {
@@ -7048,16 +7129,14 @@ function renderRestore() {
     facts = restoreEndedFacts(job);
     detail = (job.params || {}).detail || "";
   } else {
-    now = restoreFound();
+    now = RESTORE.pending ? i18nText("restore.looking") : restoreFound();
     if (RESTORE.look && !look.copies.length && !look.looking && onWindows()) {
       facts = [i18nText("restore.none_locked")];
     }
   }
   sayLine("restore-now", now);
-  const nothingThere = choosing && look.also && look.also.kind === "missing" &&
-    typed === RESTORE.also;
-  sayLine("restore-error", RESTORE.error ||
-    (nothingThere ? restoreText("restore.also_missing", { path: look.also.path }) : ""));
+  sayLine("restore-error", RESTORE.error || problem);
+  renderRestoreHelp(shown ? shownResult : null);
   showIf("restore-bar", running && !lost);
   if (running) restoreBar(job);
   const amount = running && !lost ? restoreAmount(job) : "";
@@ -7068,8 +7147,9 @@ function renderRestore() {
   renderRestoreForm(choosing);
   const start = document.getElementById("btn-restore-start");
   start.hidden = !(choosing && RESTORE.look);
+  // While a look runs the button stays: its press waits for the answer.
   start.disabled = RESTORE.starting || !restoreField("inp-restore-target") ||
-    (!restoreChosen() && typed === RESTORE.also);
+    (!RESTORE.pending && (Boolean(problem) || (!restoreChosen() && typed === RESTORE.also)));
   const use = document.getElementById("btn-restore-use");
   use.hidden = !(shown && !readOnly && (stage === "done" || stage === "waiting"));
   use.disabled = RESTORE.saving;
@@ -7079,7 +7159,8 @@ function renderRestore() {
   stop.disabled = running && (job.stopping || RESTORE.stopping);
   stop.textContent = i18nText(stop.disabled ? "restore.cancelling" : "restore.cancel");
   showIf("btn-restore-other", stage === "waiting");
-  showIf("btn-restore-again", (choosing && Boolean(RESTORE.look || RESTORE.error)) || lost);
+  showIf("btn-restore-again", lost ||
+    (choosing && (stage === "ended" || Boolean(RESTORE.look || RESTORE.error))));
   showIf("btn-restore-close", shown && !running && !RESTORE.saving);
 }
 
@@ -7087,14 +7168,17 @@ function renderRestore() {
 function lookForCopies() {
   const asked = ++RESTORE.asked;
   const typed = restoreField("inp-restore-path");
+  if (typed !== RESTORE.also) RESTORE.picked = null;
   RESTORE.also = typed;
-  RESTORE.picked = null;
   RESTORE.error = "";
+  RESTORE.busy = false;
   const pending = (async () => {
     try {
       const answer = await apiCall("/api/restore/look", "POST",
         typed ? { also: typed } : {}, true);
       if (asked !== RESTORE.asked) return;
+      // The path this answer is about.
+      answer.typed = typed;
       RESTORE.look = answer;
       if (answer.job && !RESTORE.job) adoptRestoreJob(answer.job);
     } catch (err) {
@@ -7109,6 +7193,32 @@ function lookForCopies() {
   return pending;
 }
 
+// A look the person asks for leaves a failure behind: the list is shown again.
+function askForCopies() {
+  const job = RESTORE.job;
+  if (job && (job.status === "failed" || job.status === "stopped")) {
+    RESTORE.job = null;
+    apiCall("/api/restore/close", "POST", {}, true).catch(() => {});
+  }
+  return lookForCopies();
+}
+
+// Another window used or closed this ended restore: it is not shown any longer.
+async function dropStaleRestore() {
+  const job = RESTORE.job;
+  if (!job || job.status === "running" || RESTORE.saving) return;
+  let answer = null;
+  try {
+    answer = await apiCall("/api/restore/progress", "GET", null, true);
+  } catch (_err) {
+    return;
+  }
+  if (answer.status !== "none" || RESTORE.job !== job || RESTORE.saving) return;
+  RESTORE.job = null;
+  if (RESTORE.open) lookForCopies();
+  else renderRestore();
+}
+
 function adoptRestoreJob(job) {
   RESTORE.job = job;
   RESTORE.open = true;
@@ -7121,6 +7231,7 @@ function adoptRestoreJob(job) {
 // After a failure another copy is chosen here, without starting over.
 function lookAfterFailure() {
   const job = RESTORE.job;
+  if (job && job.reason === "damaged") RESTORE.picked = null;
   if (job && job.status !== "done" && !RESTORE.look && !RESTORE.pending) lookForCopies();
 }
 
@@ -7146,22 +7257,33 @@ async function showRunningJob(refusal) {
       restoreText("restore.busy_copy", { card: i18nText("emergency.title") });
     const copy = await apiCall("/api/emergency/progress", "GET", null, true);
     if (copy.status === "running") adoptEmergencyJob(copy);
+    RESTORE.busy = true;
   } catch (err) {
     RESTORE.error = panelError(err);
   }
   renderRestore();
 }
 
-// Whether the copy to start is known. A path just typed is looked at first: a folder
-// then shows its copies and waits for a choice.
+// The copy to start: the one checked at the press, or the file named in the field. A
+// folder shows its copies first, and a path that leads nowhere starts nothing.
 async function restoreArchive() {
   const typed = restoreField("inp-restore-path");
-  const fresh = typed !== RESTORE.also;
-  if (fresh) await lookForCopies();
-  else if (RESTORE.pending) await RESTORE.pending;
-  const kind = typed && RESTORE.look && RESTORE.look.also ? RESTORE.look.also.kind : "";
-  if (typed && kind !== "file" && (fresh || kind !== "folder")) return null;
-  return restoreChosen();
+  const pressed = restoreChosen();
+  const seen = Boolean(RESTORE.look) && RESTORE.look.typed === typed;
+  if (typed !== RESTORE.also) lookForCopies();
+  // The button is disabled while it waits: the focus would be lost with it.
+  if (RESTORE.pending) document.getElementById("restore-now").focus();
+  while (RESTORE.pending) await RESTORE.pending;
+  const look = RESTORE.look;
+  if (!look || look.typed !== typed || restoreField("inp-restore-path") !== typed) return null;
+  const kind = typed && look.also ? look.also.kind : "";
+  if (kind === "file") return restoreChosen();
+  if ((typed && (kind !== "folder" || !seen)) || !pressed) return null;
+  if (!look.copies.some((row) => row.path === pressed && row.state === "ok")) {
+    RESTORE.error = i18nText("restore.chosen_gone");
+    return null;
+  }
+  return pressed;
 }
 
 async function startRestore() {
@@ -7227,13 +7349,11 @@ function useRestored() {
       if (!APP_STATE) throw new Error(i18nText("app.no_answer"));
       const saved = await saveTopology(
         { vault_path: result.vault, memory_vault_path: result.memory || "" });
-      if (!saved) return;
-      const ready = saved.indexed && saved.indexed.failed !== true;
+      if (!saved) {
+        RESTORE.error = i18nText("restore.not_changed");
+        return;
+      }
       RESTORE.used = {
-        now: ready
-          ? pluralText("restore.searchable", APP_STATE.readiness.index_stats.note_count, {})
-          : restoreText("restore.search_later",
-            { page: i18nText("nav.vaults"), button: i18nText("home.cta_sync") }),
         detail: saved.indexed && saved.indexed.failed ? saved.indexed.text : ""
       };
       if (RESTORE.job) {
@@ -7301,13 +7421,13 @@ function wireRestore() {
   });
   on("btn-restore-again", () => {
     if (RESTORE.job && RESTORE.lost) followRestore();
-    else lookForCopies();
+    else askForCopies();
     document.getElementById("restore-title").focus();
   });
   const path = document.getElementById("inp-restore-path");
   path.addEventListener("input", renderRestore);
   path.addEventListener("change", () => {
-    if (restoreField("inp-restore-path") !== RESTORE.also) lookForCopies();
+    if (restoreField("inp-restore-path") !== RESTORE.also) askForCopies();
   });
   document.getElementById("inp-restore-target").addEventListener("input", () => {
     RESTORE.targetTouched = true;
@@ -7362,6 +7482,11 @@ function renderVersion(state) {
   document.getElementById("releases-link").setAttribute("href", RELEASES_URL);
 }
 
+function renderRestoreWay() {
+  document.getElementById("backup-restore-way").textContent = formatText(
+    i18nText("home.backup_cli_only"), { button: i18nText("restore.open") });
+}
+
 function renderState(state) {
   renderVersion(state);
   // Removing migrated originals means something only once the memory has its own vault.
@@ -7398,9 +7523,9 @@ function renderState(state) {
     adoptRestoreJob(restoring);
   } else {
     renderRestore();
+    if (state.restore && !restoring) dropStaleRestore();
   }
-  document.getElementById("backup-restore-way").textContent = formatText(
-    i18nText("home.backup_cli_only"), { button: i18nText("restore.open") });
+  renderRestoreWay();
   renderProfileBanner(state.profile_snapshot);
   renderHome(state);
 
@@ -7666,7 +7791,11 @@ async function saveTopology(restored) {
     profile: draft
   };
   if (APP_STATE && APP_STATE.profile_snapshot.valid === false) {
-    if (!window.confirm(i18nText("vaults.profile_reset_confirm"))) return null;
+    // Home shows no value: the question of a restore names the folder it brings.
+    const question = folders
+      ? formatText(i18nText("restore.profile_reset"), { folder: folders.vault_path })
+      : i18nText("vaults.profile_reset_confirm");
+    if (!window.confirm(question)) return null;
     body.reset_profile = true;
   }
   // The restored folders bring their own settings: asking would be asking twice.
@@ -7963,6 +8092,8 @@ async function applyLanguage(res, lang) {
     renderMemoryHint(APP_STATE);
     renderVersion(APP_STATE);
     await redrawBackup(true);
+    renderRestoreWay();
+    renderRestore();
     populateAllChoiceSelects(APP_STATE, true);
     applyDurabilityLocks(serverGates());
     if (MCP_SETUP_CACHE) renderMcpSetup(MCP_SETUP_CACHE);
