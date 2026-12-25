@@ -31,6 +31,7 @@ field, a copy or a folder; quotes of "Copy as path" are removed). Answers within
      "looking": bool,               # a place has not answered yet: offer to look again
      "also": null | {"path": str, "kind": "file" | "folder" | "missing"},
      "waiting": null | {"folder": str, "vault": str, "memory": str | null},
+     "waiting_date": iso str | null,  # when "waiting" was put into place
      "job": job | null}
 
 ``copies`` are every ZIP, whatever its name, of the "Datacron ..." folders at the top of
@@ -83,7 +84,8 @@ A ``done`` job adds ``result``::
     {"folder": str, "vault": str, "memory": str | null, "files": int,
      "missing": {"count": int, "names": [str]},   # already missing from the copy
      "renamed": {"count": int, "names": [str]},   # restored under another name
-     "too_long": int}               # in place, but too long for this Windows
+     "too_long": int,               # in place, but too long for this Windows
+     "aside": str | null}           # ZIP beside the copy with the files left out of it
 
 "Use these notes" saves ``vault_path`` = ``vault`` and ``memory_vault_path`` = ``memory``
 or ``""`` through ``/api/topology``, both folders in ``accept_settings``.
@@ -546,7 +548,7 @@ def _used(host: Path) -> bool:
     return _is_file(host / SIDECAR_DIR_NAME / INDEX_DIR_NAME / INDEX_DB_FILENAME)
 
 
-def _waiting(in_use: Sequence[Path]) -> tuple[dict[str, str | None] | None]:
+def _waiting(in_use: Sequence[Path]) -> tuple[tuple[float, dict[str, str | None]] | None]:
     """Find the last finished restore that was never used.
 
     One older than the restore in use is not given: it would bring old notes back.
@@ -577,7 +579,11 @@ def _waiting(in_use: Sequence[Path]) -> tuple[dict[str, str | None] | None]:
                     found.append((stamp, row))
                 break
     later = [item for item in found if item[0] >= current]
-    return (max(later, key=lambda item: item[0])[1] if later else None,)
+    return (max(later, key=lambda item: item[0]) if later else None,)
+
+
+def _dated(stamp: float) -> str:
+    return datetime.fromtimestamp(stamp).astimezone().isoformat(timespec="seconds")
 
 
 def _touches(folder: Path, in_use: Sequence[Path]) -> bool:
@@ -682,6 +688,7 @@ def _look(context: _Context, typed: str) -> dict[str, Any]:
         for row in found:
             rows.setdefault(os.path.normcase(row["path"]), row)
     unused_found = unused(left())
+    last = None if unused_found is None else unused_found[0]
     target = propose(left())
     if target is None:
         looking = True
@@ -699,7 +706,8 @@ def _look(context: _Context, typed: str) -> dict[str, Any]:
         "target": target or "",
         "looking": looking,
         "also": also,
-        "waiting": None if unused_found is None else unused_found[0],
+        "waiting": None if last is None else last[1],
+        "waiting_date": None if last is None else _dated(last[0]),
         "job": current_job(),
     }
 
@@ -970,7 +978,7 @@ class _Job(threading.Thread):
             _give_back(created)
             raise
         self.final = True
-        return _done(base, result)
+        return _done(base, result, _aside(archive))
 
     def _refuse_state(self, row: Mapping[str, Any]) -> None:
         """Say why a copy that cannot be put back cannot, before anything is written."""
@@ -1098,7 +1106,15 @@ class _Job(threading.Thread):
         return payload
 
 
-def _done(base: Path, result: ImportResult) -> dict[str, Any]:
+def _aside(archive: Path) -> str | None:
+    """Return the ZIP of the files an emergency copy could not take, when it is beside it."""
+    if _kind(archive.name) != "copy":
+        return None
+    beside = archive.with_name(PLAIN_NAME)
+    return str(beside) if _is_file(beside) else None
+
+
+def _done(base: Path, result: ImportResult, aside: str | None) -> dict[str, Any]:
     missing = [
         printable(problem.path)
         for problem in result.manifest.problems
@@ -1115,6 +1131,7 @@ def _done(base: Path, result: ImportResult) -> dict[str, Any]:
             "names": [printable(new) for _old, new in result.renamed[:_NAMES_SHOWN]],
         },
         "too_long": result.over_path_limit,
+        "aside": aside,
     }
 
 

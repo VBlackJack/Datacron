@@ -27,6 +27,7 @@ import shutil
 import threading
 import zipfile
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -489,11 +490,11 @@ def test_a_disk_pulled_out_is_never_read_as_damage(
     there = panel_restore._there
     pulled = threading.Event()
 
-    def read(source: Any, entry: Any, stream: Any) -> bytes:
+    def read(source: Any, entry: Any, stream: Any, *check: Any) -> bytes:
         if (stream is None) == (passed == "check"):
             pulled.set()
             raise zipfile.BadZipFile("Bad CRC-32 for file 'docs/x'")
-        return real(source, entry, stream)
+        return real(source, entry, stream, *check)
 
     monkeypatch.setattr(archiving, "_copy_member", read)
     monkeypatch.setattr(panel_restore, "_there", lambda path: not pulled.is_set() and there(path))
@@ -963,3 +964,33 @@ def test_without_patience_the_move_is_tried_once(
         restoring._commit([(source, tmp_path / "a")], 0.0, restoring._go_on)
 
     assert len(refused) == 1
+
+
+def test_the_zip_of_files_left_out_of_the_copy_is_named(
+    panel: Path, copy: Path, target: Path
+) -> None:
+    beside = copy.with_name("Datacron-files.zip")
+    beside.write_bytes(b"files the copy could not take")
+
+    assert _restore(panel, copy, target)["result"]["aside"] == str(beside)
+
+
+def test_a_copy_with_nothing_left_out_names_no_other_zip(
+    panel: Path, copy: Path, target: Path
+) -> None:
+    assert _restore(panel, copy, target)["result"]["aside"] is None
+
+
+def test_a_finished_restore_never_used_is_given_with_its_date(
+    panel: Path, copy: Path, target: Path
+) -> None:
+    before = _look(panel)
+    assert (before["waiting"], before["waiting_date"]) == (None, None)
+    place = Path.home() / "Datacron"
+
+    assert _restore(panel, copy, place)["status"] == "done"
+    after = _look(panel)
+
+    assert after["waiting"]["folder"] == str(place)
+    moment = datetime.fromisoformat(after["waiting_date"])
+    assert abs(moment.timestamp() - place.stat().st_mtime) < 2
