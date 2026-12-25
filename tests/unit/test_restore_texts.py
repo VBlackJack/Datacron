@@ -123,3 +123,11 @@ def test_the_guide_quotes_the_buttons_of_a_restore(language: str) -> None:
     for key in (*_CAPTIONS, "nav.home", "nav.mcp", "nav.vaults"):
         assert f"**{_label(language, key)}**" in said, key
     assert f"**{_installer_message(language, 'OpenCompanion')}**" in said
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+@pytest.mark.parametrize("key", ["cli.backup.list_new_computer", "cli.backup.restore_hint"])
+def test_the_command_line_names_the_way_without_a_command(key: str, language: str) -> None:
+    button = t("companion.restore.open", locale=language)
+
+    assert f'"{button}"' in t(key, locale=language)
