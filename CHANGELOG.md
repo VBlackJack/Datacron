@@ -7,6 +7,13 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Added
+
+- **Make a locked copy**, from the new **Locked copy** card of the Home page: one ZIP file, to put on the internet or on a USB stick, that opens only with 8 words. Datacron draws the words and gives them a 4-digit sheet number; you print the sheet or copy it by hand, then type or paste the words at each copy, and Datacron does not keep them. **If you lose them, nobody can open the copy.** The copy holds what the emergency copy holds; a file whose name the archive cannot take is named as missing, and when Datacron cannot make its archive no readable copy is written instead. Its name (date, time and sheet number) and its size stay visible. The lock is WinZip AES-256 and the words hold 80 random bits, below 128; the notes on the computer and the other copies stay readable. It can be opened without Datacron with 7-Zip (not by a double click in Windows): this was tried with the 7-Zip command line and the `tar` of Windows on small files; the 7-Zip window, Keka and PeaZip were not tried. It does not change the regular backups, their reminder or the emergency copy.
+- **Get my notes back from a copy** opens a locked copy with its 8 words, and also looks for locked copies in Downloads, on the Desktop, in OneDrive folders and at the top of removable disks. Earlier versions cannot open a locked copy. `datacron import` and `datacron backup verify` say that the copy is locked and do not open it.
+
 ## [2026.1225.00] - 2026-12-25
 
 ### Added

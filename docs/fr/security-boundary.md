@@ -220,14 +220,58 @@ protégé dans leurs libellés de contexte.
 
 ## Archives de sauvegarde
 
-`datacron export` et `datacron backup` écrivent des archives ZIP **non chiffrées**. Elles
-contiennent tes notes, l'historique des dépôts git qu'elles prennent et, sauf archive allégée ou
-créée avec `--no-history`, les versions précédentes de tes notes. Avec `--include-docs`, ou
-quand le vault de runbooks est le vault de documentation, elles contiennent aussi tes documents
-privés. Des secrets que tu as retirés depuis peuvent rester dans ces historiques, et
-l'expurgation des secrets ne s'applique pas aux archives. Une destination synchronisée envoie en
-ligne ce qu'elle reçoit : n'en choisis une que si cela te convient. Voir
-[Sauvegarde, export et import](backup-and-transfer.md).
+`datacron export` et `datacron backup` écrivent des archives ZIP **non chiffrées**. Seule la [copie
+verrouillée](#copie-verrouillée), faite dans le Companion, est chiffrée. Ces archives contiennent
+tes notes, l'historique des dépôts git qu'elles prennent et, sauf archive allégée ou créée avec
+`--no-history`, les versions précédentes de tes notes. Avec `--include-docs`, ou quand le vault de
+runbooks est le vault de documentation, elles contiennent aussi tes documents privés. Des secrets
+que tu as retirés depuis peuvent rester dans ces historiques, et l'expurgation des secrets ne
+s'applique pas aux archives. Une destination synchronisée envoie en ligne ce qu'elle reçoit : n'en
+choisis une que si cela te convient. Voir [Sauvegarde, export et import](backup-and-transfer.md).
+
+## Copie verrouillée
+
+Le Companion peut faire une copie verrouillée : un ZIP d'une seule entrée, l'archive Datacron
+habituelle, verrouillée en AES-256 de WinZip (AE-2) par un mot de passe de 8 mots. Les sauvegardes
+régulières, `datacron export` et la copie d'urgence ne changent pas et restent lisibles.
+
+**Ce que le verrou protège :** le contenu de ce fichier, ce qui comprend les noms des notes et leur
+nombre.
+
+**Ce que voit toute personne qui a le fichier :** son nom (date, heure, numéro de feuille), sa taille
+(proche de celle des notes compressées), le commentaire du ZIP (numéro de format et numéro de
+feuille), le nom de l'entrée qu'il contient, qui dit la langue, et son heure. Le numéro de feuille
+est calculé à partir des mots (scrypt) : les copies faites avec les mêmes mots portent le même
+numéro. Pour une seule copie, tester un mot de passe contre ce numéro coûte plus cher qu'essayer le
+verrou lui-même. Qui détient les copies de nombreuses personnes différentes peut trier un même essai
+parmi toutes d'un seul coup grâce au numéro de feuille, soit un gain d'au plus 13 bits sur 80. Le
+texte laissé à côté de la copie dit que c'est une copie verrouillée de Datacron et comment l'ouvrir ;
+il ne contient ni mot ni chemin.
+
+**Solidité.** Les mots portent 80 bits aléatoires. C'est moins que 128 bits, le repère habituel pour
+un secret qui doit durer. Le format impose la dérivation PBKDF2-HMAC-SHA1 à 1 000 tours, qui ralentit
+très peu chaque essai, et rien ne limite le nombre d'essais sur un fichier que quelqu'un a pris. Les
+mots sont tirés par Datacron, pas choisis.
+
+**Ce contre quoi elle ne protège pas :**
+
+- La perte ou le remplacement : qui peut écrire dans le dossier peut effacer le fichier ou en mettre
+  un autre à sa place. Un octet modifié du contenu verrouillé est détecté, et Datacron contrôle la
+  copie entière avant de restaurer. Le nom du fichier et le numéro de feuille ne sont pas couverts.
+  Le verrou ne dit pas qui a fait une copie : qui connaît les mots peut en faire une autre.
+- Une personne qui a les mots, ou un programme lancé sur l'ordinateur qui peut lire l'écran, le
+  clavier ou le presse-papiers. Datacron ne garde les mots dans aucun fichier, réglage ou journal,
+  mais la feuille imprimée les porte, et Windows peut garder ce que tu copies.
+- Les autres exemplaires des notes : les notes sur l'ordinateur, les sauvegardes régulières, les
+  copies d'urgence et les fichiers sortis d'une copie verrouillée restent lisibles.
+- Pendant qu'une copie se fait, les fichiers sont d'abord recopiés, puis l'archive est construite,
+  les deux sans verrou, dans des dossiers nommés `datacron-backup-...` du dossier temporaire de
+  l'ordinateur, et supprimés à la fin. Si l'ordinateur s'arrête ou si le processus est tué, ils
+  peuvent y rester, à supprimer à la main, jusqu'à ce qu'une copie ou une sauvegarde ultérieure de
+  Datacron, plus d'un jour après, les supprime.
+
+Le format s'ouvre sans Datacron. Il a été essayé ici avec la ligne de commande de 7-Zip et le `tar`
+de Windows, sur de petits fichiers ; la fenêtre de 7-Zip, Keka et PeaZip n'ont pas été essayés.
 
 ## Sortie du hash de contenu
 

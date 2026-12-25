@@ -4,7 +4,8 @@
 
 Datacron writes one kind of archive, used both for regular backups and to move to another
 computer. It is an ordinary ZIP file that you can read without Datacron, with a `manifest.json`
-listing every file, its size and its SHA-256.
+listing every file, its size and its SHA-256. The one archive you cannot read freely is the
+[locked copy](#a-locked-copy-for-the-internet-or-a-stick): the same archive, behind 8 words.
 
 ## Take everything with you now: the emergency copy
 
@@ -47,20 +48,111 @@ from the disk itself.
 
 To get the notes back in Datacron, follow the next section.
 
+## A locked copy, for the internet or a stick
+
+For when you want your notes somewhere else, on the internet (OneDrive, Google Drive, Proton
+Drive...) or on a USB stick, without whoever finds them being able to read them. It is a single
+file, opened by 8 words. It needs the control panel (**Datacron Companion**).
+
+1. On the **Home** page, in **Locked copy**, press **Make a locked copy**.
+2. Choose where to put it, then press **Continue**. The panel proposes the last place used, your
+   OneDrive accounts, your other disks (a stick, a USB disk, a second disk of the computer) and the
+   Downloads folder of this computer (to send the file afterwards with your web browser).
+   **Another folder** takes a path you type.
+3. The first time, press **Create 8 new words**. Press **Print the sheet**, or copy the 8 words and
+   the 4-digit sheet number by hand. Then press **I have kept my words**.
+4. Type or paste the 8 words, then press **Make the copy**.
+5. Leave Datacron open until the page says that the copy is made. Do not close the lid of the
+   computer, and leave a stick or disk plugged in.
+6. If the file goes to the internet, wait until it has been sent completely. If you made it in
+   Downloads, send it yourself, with the text file beside it.
+
+**If you lose the words, nobody can open the copy, not even Datacron.** It does not keep them: you
+type or paste them at each copy.
+
+- Do not take a photo of the words, do not write them in your notes, and do not keep them in the
+  same account as the copy. A password manager is fine. Put the sheet away, far from the computer.
+- Use the same words next time. If you create new ones, keep both sheets: each copy opens only with
+  the words it was made with, and the file name ends with their sheet number.
+- **Whoever has the words and a copy can read everything.**
+
+**What is in it:** the same as in the [emergency copy](#take-everything-with-you-now-the-emergency-copy):
+your notes, what your assistants remember, their earlier versions and the other files of these
+folders. Not the folders that Datacron only reads. Three differences:
+
+- a file whose name is too long, or has `?` or `:` in it, is **not** in the copy, nor put beside it:
+  the page names it as missing, as it does a file that could not be read;
+- the Datacron installer is not put beside it: on a new computer, download it;
+- when Datacron cannot make the copy, nothing readable is written instead: the page then points to
+  the emergency copy.
+
+**What can be seen without the words:** the name of the file (date, time and sheet number), its size,
+and that it is a Datacron locked copy. Not your notes, nor their names.
+
+**The lock covers this copy only.** The notes on the computer, the regular backups and the emergency
+copies stay readable. On an online account or a removable disk that Datacron recognises, the page
+warns you when it finds your notes folders or Datacron backups there. It does not see everything:
+look yourself.
+
+Each copy is a new file. Datacron makes none by itself, deletes none of the old ones, and the
+reminder to back up does not count them.
+
+**To get the notes back**, see [the next section](#get-your-notes-back-from-a-copy).
+
+### Open a locked copy without Datacron
+
+On Windows, a double click is not enough: Windows cannot open this file.
+
+1. Download the copy to the computer, if it is on the internet.
+2. Install [7-Zip](https://www.7-zip.org).
+3. Right-click the copy (on Windows 11, then **Show more options**), choose **7-Zip**, then
+   **Extract Here**.
+4. Type the 8 words: in small letters, without accents, with one space between two words.
+5. A second `.zip` file comes out. Open it: it asks for no password.
+
+On a Mac or on Linux, use a program that opens ZIP files protected by a password (AES-256), for
+example Keka or PeaZip.
+
+What was tried: the command line of 7-Zip and the `tar` of Windows, on small files. The steps above
+in the 7-Zip window, Keka and PeaZip have not been tried with a locked copy.
+
+- If the program says that the password is wrong or that the data is wrong, the copy is not
+  necessarily damaged: read the words again, delete the `.zip` file that has just come out (not the
+  copy), then start again. If it fails again, take another copy.
+- If you have no other copy, do not delete the file that came out the last time: open it. Most of
+  the notes can still be in it.
+- If the second `.zip` comes out without the words being asked for, stop: this is not your copy.
+- Never type the words in the window that opens when you download the copy.
+- On someone else's computer, delete the files you took out when you have finished.
+
+**Technical facts.** A ZIP with one entry, locked with WinZip AES-256 (AE-2). The words come from a
+list of 2,048, in French or in English, and hold 80 random bits, which is below 128 bits: see
+[the security boundary](security-boundary.md#locked-copy). On a FAT32 disk, a copy over 4 GB is
+refused. Making a copy needs free room on this computer, about twice the size of what is copied,
+three times when the copy stays on the same disk. The git repositories of the folders go into the
+copy with their history. The commands `datacron import` and `datacron backup verify` do not open a
+locked copy.
+
 ## Get your notes back from a copy
 
 For a new computer, a lost notes folder, or notes that someone hands to you. It needs the stick or
-disk that holds the copy, and the control panel (**Datacron Companion**). No command is typed.
+disk that holds the copy, or the copy as a file you received or downloaded, and the control panel
+(**Datacron Companion**). No command is typed.
 
 1. Plug in the stick or disk. If Windows shows it with a padlock, open it first in File Explorer.
+   If the copy is on the internet, download it to this computer first, in Downloads for example.
 2. Open **Datacron Companion** from the Start menu. If Datacron is not on the computer, run
    `Datacron-Setup.exe` from the folder of the copy (or download it from the
    [latest release](https://github.com/VBlackJack/datacron/releases/latest)), keep what is
-   proposed, and tick **Open Datacron Companion** on the last page.
+   proposed, and tick **Open Datacron Companion** on the last page. A locked copy has no installer
+   beside it: download it.
 3. On the **Home** page, press **Get my notes back from a copy**. If the page is in French, first
    choose **English** in the list **Langue**, at the foot of the menu.
-4. A copy is already chosen: the newest one that holds your own notes, complete or not. Check it in
-   the list. The new folder is already filled in.
+4. A copy is already chosen: the newest readable one that holds your own notes, complete or not. A
+   locked copy is chosen in advance only when no readable copy can be used: if a locked copy in the
+   list is newer, choose it yourself. Check the choice in the list. The new folder is already filled
+   in. For a [locked copy](#a-locked-copy-for-the-internet-or-a-stick), first type
+   its 8 words and press **Open with the 8 words**: the new folder shows once the copy is open.
 5. Press **Put my notes back**. Leave the disk plugged in and Datacron open while it runs. You can
    cancel.
 6. When the page says that your notes are back, press **Use these notes**.
@@ -73,8 +165,16 @@ read. Keep the copy until you have seen your notes.
 already knows. On Windows, the disk of Windows is not searched; on macOS and Linux, the disks
 mounted under `/Volumes`, `/media`, `/run/media` and `/mnt` are.
 
-**A copy that is somewhere else:** in the field **Or the full path of another copy (.zip), or of its
-folder**, type or paste its path, or the path of its folder, then press **Enter** (in File Explorer,
+**Locked copies** are also looked for in Downloads, on the Desktop, in your OneDrive folders (at
+their top and in the folders named `Datacron ...`) and at the top of the disks you can unplug. In
+the list, one reads **Locked copy**, with its sheet number. Its words are checked before anything
+is restored, and the whole copy is checked before anything is put back. If the words are wrong,
+the page says what it can: a word that is not in the list, a missing word, two words perhaps
+swapped, or the sheet that this copy needs.
+
+**A copy that is somewhere else:** in the field **Or the full path of another copy (.zip), even one
+you received or downloaded, or of its folder**, type or paste its path, or the path of its folder,
+then press **Enter** (in File Explorer,
 right-click it and choose **Copy as path**). The panel looks there and checks in the list the copy
 you named or, for a folder, its newest usable copy, one with your own notes when there is one. Then
 press **Put my notes back**. If you press that button without pressing Enter first, the first press
@@ -101,9 +201,11 @@ that ZIP and copy them yourself.
 **If something goes wrong**, the page says what to do:
 
 - the copy was made by a newer Datacron: it is good. Run the `Datacron-Setup.exe` beside it, or
-  install the latest version. Do not tick **Open Datacron Companion** on its last page: open the
+  install the latest version (a locked copy has none beside it). Do not tick **Open Datacron Companion** on its last page: open the
   panel from the Start menu, so that it keeps the folders it uses today;
-- the copy is damaged: choose another one;
+- the copy is damaged: choose another one. For a locked copy,
+  [7-Zip and the 8 words](#open-a-locked-copy-without-datacron) can still take out most of the
+  notes;
 - the folder holds only a plain `Datacron-files.zip`: Datacron does not put it back. Extract it
   with File Explorer into the new folder that its line names, then type the folders that the line
   gives on the **Vaults & Index** page;
@@ -171,7 +273,8 @@ the warning: run `datacron backup run` by hand once to see it.
 A linked worktree restored to another place still points to the old one. Run
 `git worktree repair <new worktree folder>` in the restored main repository to fix it.
 
-Archives are **not encrypted**. They hold your notes and, by default, their previous versions and
+These archives are **not encrypted**, except the
+[locked copy](#a-locked-copy-for-the-internet-or-a-stick). They hold your notes and, by default, their previous versions and
 the history of your git repositories, which may contain secrets you have since removed.
 
 Export and backup are refused in read-only mode: a consistent copy needs the writer lock inside
@@ -428,7 +531,7 @@ reused drive letter never receives a backup by mistake. To use a folder that los
 Datacron recognises **OneDrive** folders only. For any other synced folder (another cloud client,
 a redirected folder), `configure` says it treats it as an ordinary folder: add `--synced`.
 
-Archives are not encrypted, and people who administer the account that holds the folder can read
+The archives of a regular backup are not encrypted, and people who administer the account that holds the folder can read
 them. `configure` says so once and asks for confirmation, or takes `--acknowledge-cleartext`. It
 also shows how many possible secrets the scan finds in the Markdown notes the archive takes. Nothing
 but Markdown notes is scanned, and git repositories go with their whole history. Git histories are
