@@ -783,6 +783,10 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "eject_inside",
             "aside_one",
             "aside_other",
+            "step_aside",
+            "cancel_aside",
+            "cancelling_aside",
+            "aside_stopped",
         ),
     ),
     (

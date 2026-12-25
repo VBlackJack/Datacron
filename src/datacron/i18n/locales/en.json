@@ -2084,11 +2084,15 @@
       "chosen_disk": "{disk} is chosen.",
       "choose_disk": "{count} disks found: choose one.",
       "lost": "Datacron no longer answers. If it was closed, this copy is NOT finished: do not rely on the folder \"{folder}\" of the disk. Open Datacron again and start the copy again.",
-      "done_reread": "Your copy is finished. It was read again and is the same. Eject the disk before you unplug it.",
+      "done_reread": "Your copy is finished. It was read again and is the same.",
       "step_rereading": "Reading the copy again.",
       "eject_inside": "The copy is on a disk that is perhaps inside this computer. To take it with you, check that you can unplug it. If not, copy to a stick.",
       "aside_one": "{count} file has a name that the copy cannot take: it is beside the copy, in \"{file}\".",
-      "aside_other": "{count} files have a name that the copy cannot take: they are beside the copy, in \"{file}\"."
+      "aside_other": "{count} files have a name that the copy cannot take: they are beside the copy, in \"{file}\".",
+      "step_aside": "Adding beside the copy the files whose name it cannot take.",
+      "cancel_aside": "Leave these files out",
+      "cancelling_aside": "Leaving these files out...",
+      "aside_stopped": "You chose to leave out the files with a name that the copy cannot take. The rest of the copy is kept."
     },
     "restore": {
       "question": "Do you already have a copy of your notes, on a USB stick or disk?",

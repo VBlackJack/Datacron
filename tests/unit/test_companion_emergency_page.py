@@ -1005,3 +1005,198 @@ def test_a_text_that_was_not_written_does_not_call_the_copy_good(language: str) 
 
     assert "good" not in text
     assert "bonne" not in text
+
+
+_INNER = 'other({ id: "D:/", letter: "D:", label: "Data (D:)", removable: false })'
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+@pytest.mark.parametrize("reason", ["vault", "read_only"])
+def test_a_refused_stick_is_not_hidden_by_a_disk_inside_the_computer(
+    tmp_path: Path, language: str, reason: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        f"""
+disks = [listed([stick({{ refused: "{reason}" }}), {_INNER}])];
+await click("btn-emergency-open");
+out.screen = screen();
+await pick(1);
+out.picked = screen();
+""",
+    )
+    words = _words(language)
+    now = words["all_refused"]
+    if reason == "read_only":
+        now = f"{now} {words['switch_hint']}"
+
+    assert out["screen"] == {"now": now, "facts": words["inside_only"], "start": False}
+    assert out["picked"]["now"] == now
+    assert out["picked"]["start"] is True
+    assert out["picked"]["facts"].split("\n")[:2] == [words["inside_only"], words["what"]]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_first_stick_refused_does_not_end_the_search_for_another(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+EMERGENCY_POLL_MS = 100;
+disks = [listed([stick({ refused: "vault" })], { looking: true }),
+  listed([stick({ refused: "vault" }), other()])];
+await click("btn-emergency-open");
+out.looking = screen();
+await new Promise((resolve) => setTimeout(resolve, 200));
+out.found = screen();
+""",
+    )
+    words = _words(language)
+
+    assert out["looking"] == {"now": words["looking"], "facts": "", "start": False}
+    assert out["found"]["now"] == words["chosen_disk"].replace("{disk}", "SAVE (H:)")
+    assert out["found"]["start"] is True
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_with_only_a_disk_inside_the_stick_to_plug_in_is_said_first(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        f"""
+disks = [listed([{_INNER}])];
+byId("btn-backup-choose").hidden = false;
+byId("backup-card").hidden = false;
+await click("btn-emergency-open");
+out.screen = screen();
+out.typed = shown("emergency-typed");
+await pick(0);
+out.picked = screen();
+out.after = shown("emergency-typed");
+""",
+    )
+    words = _words(language)
+
+    assert out["screen"]["facts"].split("\n") == [words["none_hint"], words["inside_only"]]
+    assert out["typed"] is True
+    assert out["picked"]["facts"].split("\n")[:2] == [words["none_hint"], words["inside_only"]]
+    # After the facts of a chosen disk, "it" would name nothing.
+    assert out["after"] is False
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_an_incomplete_copy_is_never_called_finished_where_it_cannot_be_checked(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+progress = [done({ missing_total: 1, checked: false, can_check: false,
+  missing: [{ name: "docs/a.md", folder: false }] })];
+await copying();
+await settle();
+out.screen = screen();
+""",
+    )
+    words = _words(language)
+    facts = out["screen"]["facts"].split("\n")
+
+    assert out["screen"]["now"] == words["done_incomplete"]
+    assert words["done_reread"] not in facts
+    assert words["done_unchecked"] not in facts
+    assert words["eject"] in facts
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_copy_read_again_says_how_to_take_the_disk_only_once(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+progress = [done({ checked: false, can_check: false, removable: false })];
+await copying();
+await settle();
+out.screen = screen();
+""",
+    )
+    words = _words(language)
+    facts = out["screen"]["facts"].split("\n")
+
+    assert out["screen"]["now"] == words["done_reread"]
+    assert "Eject" not in words["done_reread"]
+    assert "jectez" not in words["done_reread"]
+    assert words["eject_inside"] in facts
+    assert words["eject"] not in facts
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_while_files_are_put_aside_the_button_stops_only_them(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+progress = [job({ step: "aside", done: 1024, total: 4096 })];
+await copying();
+await settle();
+out.screen = screen();
+out.amount = said("emergency-amount");
+out.button = said("btn-emergency-stop");
+progress = [job({ step: "aside", stopping: true })];
+routes["/api/emergency/cancel"] = () => [200, job({ step: "aside", stopping: true })];
+await click("btn-emergency-stop");
+out.stopping = said("btn-emergency-stop");
+progress = [done({ aside_stopped: true, missing_total: 1,
+  missing: [{ name: "docs/a?.md", folder: false }] })];
+await settle();
+out.end = screen();
+""",
+    )
+    words = _words(language)
+
+    assert out["screen"]["now"] == words["step_aside"]
+    assert out["amount"]
+    assert out["button"] == words["cancel_aside"]
+    assert out["stopping"] == words["cancelling_aside"]
+    assert out["end"]["now"] == words["done_incomplete"]
+    assert words["aside_stopped"] in out["end"]["facts"].split("\n")
+
+
+def test_the_french_line_of_the_chosen_disk_agrees_with_no_noun() -> None:
+    assert _words("fr")["chosen_disk"] == "Copie prévue sur : {disk}."
+
+
+@pytest.mark.parametrize(
+    ("language", "sentence"),
+    [
+        (
+            "en",
+            "chosen for you only when the system says that it can be removed; when the system "
+            "says nothing, a disk mounted under `/media` or `/run/media` counts too",
+        ),
+        (
+            "fr",
+            "choisi pour toi que si le système dit qu'il est amovible ; quand le système ne dit "
+            "rien, un disque monté sous `/media` ou `/run/media` compte aussi",
+        ),
+    ],
+)
+def test_the_guide_says_which_disk_is_chosen_outside_windows(language: str, sentence: str) -> None:
+    guide = (_LOCALES.parents[3] / "docs" / language / "backup-and-transfer.md").read_text("utf-8")
+
+    assert sentence in " ".join(guide.split())

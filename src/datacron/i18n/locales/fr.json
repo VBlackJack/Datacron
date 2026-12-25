@@ -2081,14 +2081,18 @@
       "inside_only": "N'en choisissez un que si vous pouvez le débrancher et l'emporter.",
       "all_refused": "Branchez une autre clé ou un autre disque, puis choisissez Chercher à nouveau.",
       "switch_hint": "Ou déplacez le petit interrupteur sur son côté, s'il en a un.",
-      "chosen_disk": "{disk} est choisi.",
+      "chosen_disk": "Copie prévue sur : {disk}.",
       "choose_disk": "{count} disques trouvés : choisissez-en un.",
       "lost": "Datacron ne répond plus. S'il a été fermé, cette copie n'est PAS terminée : ne comptez pas sur le dossier \"{folder}\" du disque. Rouvrez Datacron et relancez la copie.",
-      "done_reread": "Votre copie est terminée. Elle a été relue et elle est identique. Éjectez le disque avant de le débrancher.",
+      "done_reread": "Votre copie est terminée. Elle a été relue et elle est identique.",
       "step_rereading": "Nouvelle lecture de la copie.",
       "eject_inside": "La copie est sur un disque qui est peut-être à l'intérieur de cet ordinateur. Pour l'emporter, vérifiez que vous pouvez le débrancher. Sinon, copiez sur une clé.",
       "aside_one": "{count} fichier porte un nom que la copie ne peut pas prendre : il est à côté de la copie, dans \"{file}\".",
-      "aside_other": "{count} fichiers portent un nom que la copie ne peut pas prendre : ils sont à côté de la copie, dans \"{file}\"."
+      "aside_other": "{count} fichiers portent un nom que la copie ne peut pas prendre : ils sont à côté de la copie, dans \"{file}\".",
+      "step_aside": "Ajout, à côté de la copie, des fichiers dont elle ne peut pas prendre le nom.",
+      "cancel_aside": "Laisser ces fichiers de côté",
+      "cancelling_aside": "Mise de côté de ces fichiers...",
+      "aside_stopped": "Vous avez choisi de laisser de côté les fichiers dont la copie ne peut pas prendre le nom. Le reste de la copie est gardé."
     },
     "restore": {
       "question": "Avez-vous déjà une copie de vos notes, sur une clé ou un disque USB ?",

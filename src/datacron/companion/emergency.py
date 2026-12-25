@@ -49,15 +49,16 @@ or a reason of a failed job when the folder cannot be made on the disk; 403 in r
 mode. Every refusal carries ``error``, the sentence.
 
 ``GET /api/emergency/progress`` -> job, or ``{"status": "none"}``. Looks at no disk.
-``POST /api/emergency/cancel`` ``{}`` -> job; ignored once ``can_stop`` is false.
+``POST /api/emergency/cancel`` ``{}`` -> job; ignored once ``can_stop`` is false. In the
+step ``aside`` the copy is finished, and a cancel stops only the files put beside it.
 ``POST /api/emergency/close`` ``{}`` -> ``{"status": "none"}``; a running job is kept.
 ``GET /api/state`` carries ``"emergency": {"job": job | null}``.
 
 job::
 
     {"kind": "copy", "status": "running" | "done" | "failed" | "stopped",
-     "step": "preparing" | "packing" | "writing" | "checking" | "finishing",
-     "done": int, "total": int,    # bytes, in "writing" and "checking"; else 0
+     "step": "preparing" | "packing" | "writing" | "checking" | "finishing" | "aside",
+     "done": int, "total": int,    # bytes, in "writing", "checking" and "aside"; else 0
      "files": int,                 # files gathered, in "preparing" and "packing"
      "seconds_left": int | null,
      "stalled_seconds": int,       # only while the disk is written or read; 0 under 30 s
@@ -70,6 +71,7 @@ A ``done`` job adds ``archive`` (the file name), ``plain`` (Datacron refused the
 plain ZIP of every readable file), ``checked`` (compared after being read from the disk
 itself; never outside Windows), ``not_copied`` (folders opened for reading only),
 ``aside`` (files whose name the copy cannot take, put in ``aside_file`` beside it),
+``aside_stopped`` (the person cancelled that: they are among ``missing``),
 ``unlocked`` (an assistant was writing: the very last changes may be missing),
 ``installer``, ``text`` (the text was written), ``size``, ``copied_files``, ``missing``
 (first ones, ``{"name", "folder"}``), ``missing_total``
@@ -106,6 +108,7 @@ from datacron.backup.destinations import (
     disks_in_reach,
 )
 from datacron.backup.emergency import (
+    ASIDE_STEP,
     PLAIN_NAME,
     CopyFailedError,
     CopyResult,
@@ -148,7 +151,7 @@ _DISKS_SECONDS: Final[float] = 3.0
 _STALLED_AFTER_SECONDS: Final[float] = 30.0
 # Before this, the speed of a disk says nothing of the time left.
 _SPEED_AFTER_SECONDS: Final[float] = 2.0
-_DISK_STEPS: Final[frozenset[str]] = frozenset({"writing", "checking", "finishing"})
+_DISK_STEPS: Final[frozenset[str]] = frozenset({"writing", "checking", "finishing", ASIDE_STEP})
 _MISSING_SHOWN: Final[int] = 20
 _FAT_LIMIT: Final[int] = 4 * 1024**3 - 1
 # Windows: stay awake until told otherwise.
@@ -196,8 +199,13 @@ class _Job(threading.Thread):
 
     # What the copy reports, see :class:`datacron.backup.emergency.Progress`.
 
+    @property
+    def stoppable(self) -> bool:
+        """Before the copy has its final name, and while files are put beside it."""
+        return not self.final or self.current == ASIDE_STEP
+
     def check(self) -> None:
-        if self.stop.is_set() and not self.final:
+        if self.stop.is_set() and self.stoppable:
             raise CopyStoppedError
 
     def step(self, name: str) -> None:
@@ -288,8 +296,8 @@ class _Job(threading.Thread):
             "files": self.count,
             "seconds_left": self._seconds_left() if running else None,
             "stalled_seconds": int(silent) if stalled else 0,
-            "can_stop": running and not self.final,
-            "stopping": running and self.stop.is_set() and not self.final,
+            "can_stop": running and self.stoppable,
+            "stopping": running and self.stop.is_set() and self.stoppable,
             "disk": str(self.asked.disk.root),
             "disk_label": self.asked.disk_label,
             "folder": self.asked.folder.name,
@@ -321,6 +329,7 @@ def _done(result: CopyResult) -> dict[str, Any]:
         "outside": [printable(path) for path in result.outside],
         "detail": printable(result.detail),
         "aside": result.aside,
+        "aside_stopped": result.aside_stopped,
         "aside_file": PLAIN_NAME,
     }
 
@@ -580,7 +589,7 @@ async def cancel_emergency_copy(
 ) -> dict[str, Any]:
     """Ask a running copy to stop. No question is asked and nothing else is checked."""
     job = _SLOT.job
-    if job is not None and job.status == "running" and not job.final:
+    if job is not None and job.status == "running" and job.stoppable:
         job.stop.set()
     return await get_emergency_progress(profile_path=profile_path)
 
