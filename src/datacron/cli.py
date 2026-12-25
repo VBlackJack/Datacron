@@ -4432,6 +4432,23 @@ def _print_previous_copy(previous_copy: str | None, *, reset: bool) -> None:
     _print(t(f"cli.config.{key}", name=Path(previous_copy).name))
 
 
+def _leaves_notes_for_none(
+    stored: tuple[str, str | None], preset: tuple[Path, Path | None]
+) -> bool:
+    """Whether switching would leave folders that hold notes for folders that hold none.
+
+    The installer remembers the folder it prepared on the first day: notes brought back by
+    the panel since are elsewhere, and an update must not move the panel off them.
+    """
+    from datacron.companion.restore import note_files  # noqa: PLC0415
+
+    memory = Path(stored[1]).expanduser() if stored[1] else None
+    if note_files(Path(stored[0]).expanduser(), memory) is not True:
+        return False
+    chosen = preset[1].expanduser() if preset[1] is not None else None
+    return note_files(preset[0].expanduser(), chosen) is not True
+
+
 def _save_launch_vaults(
     vault: Path | None,
     memory_vault: Path | None,
@@ -4450,13 +4467,17 @@ def _save_launch_vaults(
     # A preset is what a shortcut passes at every launch: it only fills a profile
     # that names no vault yet, so it never undoes a choice made in the Companion.
     # --switch-to-preset is for a vault the user has just chosen: it replaces another
-    # stored vault, and leaves a profile already on that one as it is.
+    # stored vault, and leaves a profile already on that one as it is. Notes are never
+    # left for folders that hold none.
     # A damaged profile is left for the page to report.
     if preset_vault is not None:
         stored = current.profile.vault_path
         keep = bool(stored) and (
             not switch_to_preset
             or Path(stored).expanduser().resolve() == preset_vault.expanduser().resolve()
+            or _leaves_notes_for_none(
+                (stored, current.profile.memory_vault_path), (preset_vault, memory_vault)
+            )
         )
         if keep or not current.valid:
             vault = memory_vault = preset_vault = None
