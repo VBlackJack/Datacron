@@ -6959,8 +6959,11 @@ function restoreFailure(job) {
 // The first line of an ended restore, and how the status bar says it.
 function restoreOutcome(job) {
   if (job.status === "done") {
-    const key = job.result.own_notes === false ? "restore.done_memory" : "restore.done";
-    return [pluralText(key, job.result.files, { folder: job.result.folder }), false];
+    const files = job.result.files;
+    const words = { folder: job.result.folder };
+    return [job.result.own_notes === false
+      ? pluralText("restore.done_memory", files, words)
+      : pluralText("restore.done", files, words), false];
   }
   if (job.status === "stopped") return [i18nText("restore.stopped"), false];
   return [restoreFailure(job).now, true];
