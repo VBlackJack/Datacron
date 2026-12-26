@@ -30,7 +30,7 @@ field, a copy or a folder; quotes of "Copy as path" are removed). Answers within
      "target": str,                 # the new folder, to fill the field with; may be ""
      "looking": bool,               # a place has not answered yet: offer to look again
      "also": null | {"path": str, "kind": "file" | "folder" | "missing", "failed"?: true},
-     "confined": bool,              # the organization allows only folders in use
+     "confined": bool,              # no folder the organization allows can receive the notes
      "waiting": null | {"folder": str, "vault": str, "memory": str | null},
      "waiting_result": null | result,  # what that restore gave, when it was kept
      "waiting_date": iso str | null,  # when "waiting" was put into place
@@ -157,9 +157,11 @@ whatever it is:
 - ``plain``: ``{path, target, folders}``, a plain ZIP of files; ``folders`` are what to
   type on the Vaults page once Windows has extracted it into ``target``;
 - ``foreign``: ``{path}``, not a Datacron copy;
-- ``target``: ``{path, allowed?}``, this folder cannot receive the notes; ``allowed``
-  lists the folders of the organization, when the refusal comes from its policy, and
-  ``confined`` says that it allows none outside the folders in use;
+- ``target``: ``{path, allowed?, online?}``, this folder cannot receive the notes;
+  ``allowed`` lists the folders of the organization that are on this computer and in no
+  drive, when the refusal comes from its policy,
+  ``confined`` says that it allows none that can receive them, and ``online`` is the full
+  path of the folder of the drive that uploads what is put there;
 - ``aside``: ``{path}``, only the files left out of the copy beside it;
 - ``other``: ``{detail}``.
 """
@@ -207,6 +209,7 @@ from datacron.backup.destinations import (
     ASKED_LOOK_SECONDS,
     DiskInReach,
     Suggestion,
+    account_root,
     begin_look,
     begin_onedrive_look,
     bounded_look,
@@ -215,7 +218,6 @@ from datacron.backup.destinations import (
     disks_in_reach,
     downloads_folder,
     is_network_path,
-    is_synced_for_panel,
     on_disk_volume,
 )
 from datacron.backup.emergency import ARCHIVE_NAME, INSTALLER_NAME, PLAIN_NAME
@@ -258,7 +260,12 @@ from datacron.core.config import (
 )
 from datacron.core.durability import ReadOnlyModeError
 from datacron.core.logger import get_logger
-from datacron.core.paths import is_within, openable_path, strip_prefix_from_error
+from datacron.core.paths import (
+    is_within,
+    openable_path,
+    strip_extended_length_prefix,
+    strip_prefix_from_error,
+)
 from datacron.core.policy import load_system_policy
 from datacron.core.vault import SKIPPED_FOLDERS
 from datacron.i18n import t
@@ -303,6 +310,9 @@ _NEW_FOLDER: Final[str] = "Datacron"
 _NEW_FOLDER_NAME: Final[re.Pattern[str]] = re.compile(rf"{_NEW_FOLDER}(?: [1-9]\d*)?")
 # Where the emergency copy and the regular backups of a disk are, matched folded.
 _COPY_FOLDER_PREFIX: Final[str] = "datacron "
+# Folders of a drive that only a restore refuses, matched folded: what Google Drive names the
+# one of the files it keeps on the computer, and the one of pCloud on a Mac.
+_RESTORE_DRIVE_FOLDERS: Final[frozenset[str]] = frozenset({"my drive", "mon drive", "pcloud drive"})
 _NOTES_NAME: Final[str] = "notes"
 _MEMORY_NAME: Final[str] = "memory"
 _NOTE_SUFFIX: Final[str] = ".md"
@@ -869,9 +879,15 @@ def _touches(folder: Path, in_use: Sequence[Path]) -> bool:
 
 
 def _confined(in_use: Sequence[Path]) -> bool:
-    """Whether the organization allows to write only inside folders in use."""
+    """Whether no folder the organization allows to write in can receive the notes.
+
+    Each one is inside a folder in use, on no disk of this computer, or in a drive that
+    would upload them.
+    """
     roots = _allowed_roots()
-    return bool(roots) and all(any(is_within(root, used) for used in in_use) for root in roots)
+    return bool(roots) and all(
+        any(is_within(root, used) for used in in_use) or _cannot_receive(root) for root in roots
+    )
 
 
 def _proposal(in_use: Sequence[Path]) -> str:
@@ -1135,6 +1151,36 @@ def _beside_notes(folder: Path) -> bool:
     return _find_note([parent])[0] is True
 
 
+def _off_disk(path: Path) -> bool:
+    """Whether ``path`` is a network one, or on a letter that is no volume of a disk."""
+    return sys.platform == "win32" and (is_network_path(path) or not on_disk_volume(path))
+
+
+def _drive_of(folder: Path) -> Path | None:
+    """Return the folder of the drive that uploads ``folder``, ``None`` when none is known."""
+    root = account_root(folder)
+    if root is not None:
+        return root
+    for index, part in enumerate(folder.parts):
+        if part.casefold() in _RESTORE_DRIVE_FOLDERS:
+            return Path(*folder.parts[: index + 1])
+    return None
+
+
+def _cannot_receive(root: Path) -> bool:
+    """Whether an allowed folder is on no disk of this computer, or in a drive."""
+    # The policy resolved it: a link is followed, and a folder not there may keep a prefix.
+    folder = strip_extended_length_prefix(root)
+    return _off_disk(folder) or _drive_of(folder) is not None
+
+
+def _refuse_drive(folder: Path, refused: _FailedError) -> None:
+    drive = _drive_of(folder)
+    if drive is not None:
+        refused.params["online"] = str(drive)
+        raise refused
+
+
 def _checked_folder(text: str, in_use: Sequence[Path]) -> Path:
     """Return the new folder, refused when it could touch a folder in use or be uploaded."""
     refused = _FailedError("target", path=text)
@@ -1142,19 +1188,22 @@ def _checked_folder(text: str, in_use: Sequence[Path]) -> Path:
     if not text or path is None or not path.is_absolute():
         raise refused
     # Before anything is read: a share may never answer, a cloud letter is no disk.
-    if sys.platform == "win32" and (is_network_path(path) or not on_disk_volume(path)):
+    if _off_disk(path):
         raise refused
-    if is_synced_for_panel(path):
-        raise refused
+    _refuse_drive(path, refused)
     try:
         resolved = check_target(path, in_use)
     except (BackupError, OSError, ValueError) as exc:
         if isinstance(exc, BackupError) and exc.key == "backup.error.outside_allowed_roots":
-            refused.params["allowed"] = [str(root) for root in _allowed_roots()]
+            refused.params["allowed"] = [
+                str(root) for root in _allowed_roots() if not _cannot_receive(root)
+            ]
         raise refused from exc
     # A folder in use that is gone leaves its parent empty, or absent.
-    if _touches(resolved, in_use) or is_synced_for_panel(resolved):
+    if _off_disk(resolved) or _touches(resolved, in_use):
         raise refused
+    # A link can lead into such a drive.
+    _refuse_drive(resolved, refused)
     return resolved
 
 
@@ -1319,6 +1368,8 @@ class _Job(threading.Thread):
         phrase = self.phrase
         if phrase is None:
             raise _FailedError("words", path=self.archive)
+        # Before the whole copy is read, which can take long.
+        self._target_folder(self.context.in_use())
         self.current = "checking"
         with opened(openable_path(archive), phrase) as view:
             self.accepted = True
@@ -1338,18 +1389,22 @@ class _Job(threading.Thread):
         self.created = row["created"] or ""
         return row
 
+    def _target_folder(self, in_use: Sequence[Path]) -> Path:
+        """Return the folder typed, checked; a refusal also says when none is allowed."""
+        try:
+            return _checked_folder(self.target, in_use)
+        except _FailedError as exc:
+            if _confined(in_use):
+                exc.params["confined"] = True
+            raise
+
     def _put_back(self, archive: Path, row: Mapping[str, Any]) -> dict[str, Any]:
         """Restore one copy that is read from its file, or through its open lock."""
         self._refuse_state(row)
         count, self.needed = _unpacked(archive, self.opener)
         self.total = 2 * count
         in_use = self.context.in_use()
-        try:
-            base = _checked_folder(self.target, in_use)
-        except _FailedError as exc:
-            if _confined(in_use):
-                exc.params["confined"] = True
-            raise
+        base = self._target_folder(in_use)
         if _on_the_stick(archive, base) or (self.context.damaged and _beside_notes(base)):
             raise _FailedError("target", path=self.target)
         free = shutil.disk_usage(_existing(base)).free

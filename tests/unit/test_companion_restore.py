@@ -24,6 +24,7 @@ import errno
 import hashlib
 import json
 import shutil
+import sys
 import threading
 import zipfile
 from collections.abc import Callable, Iterator
@@ -718,6 +719,8 @@ def test_a_folder_that_cannot_receive_the_notes_is_refused(
     expected: dict[str, Any] = {"path": given}
     if case == "policy":
         expected["allowed"] = [str(vaults.vault.parent)]
+    if case == "synced":
+        expected["online"] = str(tmp_path / "OneDrive")
     assert _failed(_restore(panel, copy, given), "target") == expected
     assert not (target / "notes").exists()
     assert not (vaults.vault / "inside").exists()
@@ -994,3 +997,191 @@ def test_a_finished_restore_never_used_is_given_with_its_date(
     assert after["waiting"]["folder"] == str(place)
     moment = datetime.fromisoformat(after["waiting_date"])
     assert abs(moment.timestamp() - place.stat().st_mtime) < 2
+
+
+# A folder that a drive uploads
+
+_DRIVES = (
+    "Proton Drive",
+    "Google Drive",
+    "Dropbox",
+    "iCloudDrive",
+    "Nextcloud",
+    "pCloudDrive",
+    "kDrive",
+    "My Drive",
+    "Mon Drive",
+    "pCloud Drive",
+    "Nextcloud2",
+    "PROTON DRIVE",
+    "my drive",
+)
+
+
+def _link(link: Path, folder: Path) -> None:
+    """Make ``link`` lead to ``folder``; a junction needs no privilege on Windows."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(folder), str(link))
+    else:
+        link.symlink_to(folder, target_is_directory=True)
+
+
+def _refusal(given: Path) -> dict[str, object]:
+    with pytest.raises(panel_restore._FailedError) as caught:
+        panel_restore._checked_folder(str(given), [])
+    assert caught.value.reason == "target"
+    return caught.value.params
+
+
+@pytest.mark.parametrize("name", _DRIVES)
+def test_a_folder_that_a_drive_uploads_is_refused_and_one_is_still_proposed(
+    panel: Path,
+    copy: Path,
+    unchanged: Callable[[], None],
+    tmp_path: Path,
+    name: str,
+) -> None:
+    drive = tmp_path.resolve() / name
+    drive.mkdir()
+    given = drive / "mine" / "Datacron"
+
+    params = _failed(_restore(panel, copy, given), "target")
+
+    assert params == {"path": str(given), "online": str(drive)}
+    assert list(drive.iterdir()) == []
+    look = _look(panel)
+    assert look["target"]
+    assert not look["confined"]
+    assert drive not in Path(look["target"]).parents
+    unchanged()
+
+
+@pytest.mark.parametrize("name", ["Dropbox receipts", "My Drive backup", "Notes"])
+def test_a_folder_that_only_looks_like_a_drive_is_taken(tmp_path: Path, name: str) -> None:
+    given = tmp_path.resolve() / name / "Datacron"
+
+    assert panel_restore._checked_folder(str(given), []) == given
+
+
+@pytest.mark.parametrize("name", ["Dropbox", "My Drive"])
+def test_a_link_that_leads_into_a_drive_is_refused(tmp_path: Path, name: str) -> None:
+    drive = tmp_path.resolve() / name
+    drive.mkdir()
+    link = tmp_path.resolve() / "shortcut"
+    _link(link, drive)
+
+    params = _refusal(link / "Datacron")
+
+    assert params == {"path": str(link / "Datacron"), "online": str(drive)}
+    assert list(drive.iterdir()) == []
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["through a link", "typed"])
+@pytest.mark.parametrize("place", ["share", "letter"])
+def test_what_is_no_disk_of_this_computer_is_never_said_to_be_online(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str, linked: bool
+) -> None:
+    far = tmp_path.resolve() / "Dropbox" / "elsewhere"
+    far.mkdir(parents=True)
+    link = tmp_path.resolve() / "shortcut"
+    _link(link, far)
+    given = (link if linked else far) / "Datacron"
+    monkeypatch.setattr(panel_restore, "sys", SimpleNamespace(platform="win32"))
+    if place == "share":
+        monkeypatch.setattr(
+            panel_restore, "is_network_path", lambda path: "elsewhere" in Path(path).parts
+        )
+    else:
+        monkeypatch.setattr(panel_restore, "on_disk_volume", lambda p: "elsewhere" not in p.parts)
+
+    assert _refusal(given) == {"path": str(given)}
+
+
+def _allow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *folders: Path) -> None:
+    for folder in folders:
+        folder.mkdir()
+    listed = ", ".join(f"'{folder}'" for folder in folders)
+    policy = tmp_path / "policy.yaml"
+    policy.write_text(f"policy_version: 1\nallowed_write_roots: [{listed}]\n", encoding="utf-8")
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy))
+    reset_settings_cache()
+
+
+def test_an_allowed_folder_in_a_drive_cannot_receive_the_notes(
+    panel: Path,
+    copy: Path,
+    target: Path,
+    unchanged: Callable[[], None],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drive = tmp_path.resolve() / "Dropbox"
+    _allow(tmp_path, monkeypatch, drive)
+
+    look = _look(panel)
+    assert (look["target"], look["confined"]) == ("", True)
+    inside = drive / "Datacron"
+    assert _failed(_restore(panel, copy, inside), "target") == {
+        "path": str(inside),
+        "online": str(drive),
+        "confined": True,
+    }
+    assert _failed(_restore(panel, copy, target), "target") == {
+        "path": str(target),
+        "allowed": [],
+        "confined": True,
+    }
+    assert list(drive.iterdir()) == []
+    unchanged()
+
+
+def test_the_folder_is_proposed_in_the_allowed_one_that_is_no_drive(
+    panel: Path, copy: Path, target: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drive, plain = tmp_path.resolve() / "Dropbox", tmp_path.resolve() / "kept"
+    _allow(tmp_path, monkeypatch, drive, plain)
+
+    look = _look(panel)
+
+    assert (look["target"], look["confined"]) == (str(plain / "Datacron"), False)
+    assert _failed(_restore(panel, copy, target), "target") == {
+        "path": str(target),
+        "allowed": [str(plain)],
+    }
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["listed", "through a link"])
+def test_an_allowed_folder_on_a_share_cannot_receive_the_notes(
+    panel: Path,
+    copy: Path,
+    target: Path,
+    unchanged: Callable[[], None],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    linked: bool,
+) -> None:
+    share = tmp_path.resolve() / "share"
+    share.mkdir()
+    listed = share
+    if linked:
+        listed = tmp_path.resolve() / "shortcut"
+        _link(listed, share)
+    policy = tmp_path / "policy.yaml"
+    policy.write_text(f"policy_version: 1\nallowed_write_roots: ['{listed}']\n", encoding="utf-8")
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy))
+    reset_settings_cache()
+    monkeypatch.setattr(panel_restore, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(panel_restore, "is_network_path", lambda path: "share" in Path(path).parts)
+
+    look = _look(panel)
+
+    assert (look["target"], look["confined"]) == ("", True)
+    assert _failed(_restore(panel, copy, target), "target") == {
+        "path": str(target),
+        "allowed": [],
+        "confined": True,
+    }
+    assert list(share.iterdir()) == []
+    unchanged()

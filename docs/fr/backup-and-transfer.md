@@ -233,8 +233,11 @@ liste.
 **Le nouveau dossier** est `Datacron` dans ton dossier personnel, ou `Datacron 2` et ainsi de suite
 quand ce nom est pris. Les notes sont dans `notes` et, pour une copie qui a une mémoire séparée, ce
 que les assistants ont mémorisé est dans `memory`. Le panneau refuse un dossier qui n'est ni nouveau
-ni vide, qui est dans un dossier utilisé, sur un partage réseau (Windows), sur le disque amovible de la copie,
-ou envoyé sur internet par un programme de synchronisation.
+ni vide, qui est dans un dossier utilisé, sur un partage réseau (Windows), sur le disque amovible de
+la copie, ou dans un dossier qui porte le nom d'un espace envoyé sur internet : OneDrive, Google
+Drive, Proton Drive, Dropbox, Nextcloud, iCloud Drive et quelques autres. Il ne peut pas tous les
+reconnaître : ne donne pas un dossier qu'un autre programme envoie sur internet. Sur Mac, Bureau et
+Documents en font partie quand iCloud les garde.
 
 **Après Utiliser ces notes**, le panneau utilise ces dossiers et met à jour son index de recherche.
 Relie tes assistants IA sur la page **Clients MCP**, y compris ceux qui étaient déjà reliés à un
@@ -272,6 +275,29 @@ de la copie. Ouvre ce ZIP et copie-les toi-même.
 intacte, et le nouveau dossier est alors `Datacron 2`. Le dossier inachevé `Datacron` contient un
 dossier dont le nom commence par `.dc-import-` (masqué sous macOS et Linux) : tu peux supprimer ce
 dossier `Datacron` inachevé une fois tes notes revenues.
+
+### Notes remises dans un dossier envoyé sur internet
+
+Jusqu'à la version 2026.1226.00, le panneau pouvait accepter un nouveau dossier dans Google Drive,
+Proton Drive, Dropbox, Nextcloud, iCloud Drive ou un autre espace de ce genre. Tes notes y sont
+lisibles. Si la page propose encore **Utiliser ces notes** pour ce dossier, n'appuie pas dessus.
+Ramène tes notes sur cet ordinateur :
+
+1. Ferme tes assistants IA et Datacron.
+2. Copie le dossier entier, celui qui contient `notes` et peut-être `memory`, à un endroit court
+   comme `C:\Coffre`. Pas dans Documents ni sur le Bureau : OneDrive ou iCloud peuvent les envoyer.
+   Si un fichier ne peut pas être copié, arrête-toi là et garde l'ancien dossier.
+3. Ouvre Datacron. Sur la page **Vaults & Index**, tape le nouveau dossier `notes` dans le champ de
+   tes notes et, s'il y en a un, le nouveau dossier `memory` dans le champ de la mémoire. Clique sur
+   **Enregistrer les vaults**.
+4. Configure de nouveau tes assistants sur la page **Clients MCP**, et choisis de nouveau où vont les
+   sauvegardes sur la page **Accueil**.
+5. Une fois que tu as vu tes notes dans le nouveau dossier, supprime l'ancien, puis supprime-le aussi
+   de la corbeille de l'ordinateur et de celle du site.
+
+Les sauvegardes régulières réglées pour l'ancien dossier échouent une fois qu'il est supprimé.
+Retire-les avec `datacron backup configure --remove` et les options `--vault` et `--memory-vault` de
+l'ancien dossier.
 
 ## Ce que contient une archive
 
@@ -601,9 +627,9 @@ utiliser un dossier qui a perdu ce fichier, relance `configure`.
 
 ### 2. Dossiers synchronisés
 
-Datacron ne reconnaît que les dossiers **OneDrive**. Pour tout autre dossier synchronisé (autre
-client cloud, dossier redirigé), `configure` indique qu'il le traite comme un dossier ordinaire :
-ajoute `--synced`.
+Pour une sauvegarde, la ligne de commande ne reconnaît que les dossiers **OneDrive**. Pour tout
+autre dossier synchronisé (autre client cloud, dossier redirigé), `configure` indique qu'il le
+traite comme un dossier ordinaire : ajoute `--synced`.
 
 Les archives d'une sauvegarde régulière ne sont pas chiffrées, et les personnes qui administrent le compte qui détient le
 dossier peuvent les lire. `configure` le dit une fois et demande une confirmation, ou accepte

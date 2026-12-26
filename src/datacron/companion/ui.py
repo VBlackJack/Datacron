@@ -7074,6 +7074,8 @@ function restoreFailure(job) {
     facts.push(restoreText("restore.plain_settings", { page: i18nText("nav.settings") }));
   } else if (job.reason === "target" && params.confined) {
     now = i18nText("restore.confined");
+  } else if (job.reason === "target" && params.online) {
+    now = restoreText("restore.fail_target_online", params);
   } else {
     now = restoreText(RESTORE_REASONS[job.reason] || "restore.fail_other", params);
     if (params.allowed) {
@@ -7098,6 +7100,12 @@ function restoreOutcome(job) {
 
 function restoreEndedFacts(job) {
   const facts = job.status === "failed" ? restoreFailure(job).facts : [];
+  // A locked copy not open hides the folder field: say how to get it back.
+  if (job.status === "failed" && ["target", "room"].includes(job.reason) &&
+      !(job.params || {}).confined && restoreLocked() &&
+      restoreField("inp-restore-path") === RESTORE.answered) {
+    facts.push(i18nText("restore.target_after_words"));
+  }
   facts.push(i18nText("restore.nothing_changed"));
   if (job.left) facts.push(restoreText("restore.left", { folder: job.left }));
   return facts;
@@ -7471,6 +7479,11 @@ function lookAfterFailure(fresh) {
   if (fresh && job.reason === "damaged") {
     if (RESTORE.checked === job.archive) RESTORE.checked = null;
     if (RESTORE.pick === job.archive) RESTORE.pick = null;
+    renderRestore();
+  }
+  // A folder sent to the internet is no slip to correct: the proposed one takes its place.
+  if (fresh && job.status === "failed" && (job.params || {}).online) {
+    RESTORE.targetTouched = false;
     renderRestore();
   }
   if (!RESTORE.look && RESTORE.looking === null) lookForCopies();
