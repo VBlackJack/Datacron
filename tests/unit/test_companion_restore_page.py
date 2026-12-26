@@ -853,3 +853,89 @@ def test_the_backup_card_names_the_way_to_get_the_notes_back(tmp_path: Path, lan
     bundle = companion_i18n_bundle(language)
 
     assert out["way"] == _fill(bundle["home"]["backup_cli_only"], button=bundle["restore"]["open"])
+
+
+# A folder that a drive uploads
+
+_ONLINE = 'failed("target", { path: "/x/Dropbox/n", online: "/x/Dropbox" })'
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_refused_drive_folder_gives_way_to_the_proposed_one(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        f"""
+await open();
+await type("inp-restore-target", "/x/Dropbox/n");
+progress = [{_ONLINE}];
+await click("btn-restore-start");
+await settle();
+out.screen = screen();
+out.field = byId("inp-restore-target").value;
+started = job();
+progress = [done()];
+await click("btn-restore-start");
+await settle();
+out.sent = sent("/api/restore/start").map((body) => body.target);
+""",
+    )
+    words = _words(language)
+
+    assert out["screen"]["now"] == _fill(words["fail_target_online"], online="/x/Dropbox")
+    assert out["screen"]["facts"] == words["nothing_changed"]
+    assert out["field"] == "/home/a/Datacron"
+    assert out["sent"] == ["/x/Dropbox/n", "/home/a/Datacron"]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_with_no_proposal_a_refused_drive_folder_leaves_an_empty_field(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        f"""
+looks = [listed([row()], {{ target: "" }})];
+await open();
+await type("inp-restore-target", "/x/Dropbox/n");
+started = {_ONLINE};
+await click("btn-restore-start");
+await settle();
+out.field = byId("inp-restore-target").value;
+out.hint = said("restore-target-hint");
+""",
+    )
+
+    assert out["field"] == ""
+    assert out["hint"] == _words(language)["target_none"]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_folder_refused_for_another_reason_stays_to_be_corrected(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+await open();
+await type("inp-restore-target", "/x/typed");
+started = failed("target", { path: "/x/typed" });
+await click("btn-restore-start");
+await settle();
+out.field = byId("inp-restore-target").value;
+started = failed("target", { path: "/x/typed", online: "/x", confined: true });
+await click("btn-restore-start");
+await settle();
+out.now = screen().now;
+""",
+    )
+
+    assert out["field"] == "/x/typed"
+    assert out["now"] == _words(language)["confined"]

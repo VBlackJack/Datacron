@@ -708,6 +708,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "plain_settings",
             "fail_foreign",
             "fail_target",
+            "fail_target_online",
+            "target_after_words",
             "allowed",
             "fail_other",
             "row_locked",

@@ -218,8 +218,11 @@ and the page says why; empty the field and press **Enter** to use the list again
 **The new folder** is `Datacron` in your home folder, or `Datacron 2` and so on when that name is
 taken. The notes are in `notes` and, for a copy that has a separate memory, what the assistants
 remember is in `memory`. The panel refuses a folder that is not new or empty, that is inside a
-folder in use, on a network share (Windows), on the removable disk of the copy, or sent to the internet by a
-sync program.
+folder in use, on a network share (Windows), on the removable disk of the copy, or in a folder that
+has the name of a drive sent to the internet: OneDrive, Google Drive, Proton Drive, Dropbox,
+Nextcloud, iCloud Drive and a few others. It cannot recognise them all: do not give a folder that
+another program sends to the internet. On a Mac, Desktop and Documents are such folders when iCloud
+keeps them.
 
 **After Use these notes**, the panel uses these folders and updates its search index. Connect your
 AI assistants on the **MCP Clients** page, including those that were already connected to another
@@ -256,6 +259,25 @@ a copy**. When the restore had finished, the page offers **Use these notes**. Ot
 **Put my notes back** again: the copy is intact, and the new folder is then `Datacron 2`. The
 unfinished folder `Datacron` holds a folder whose name starts with `.dc-import-` (hidden on macOS
 and Linux): you can delete that unfinished `Datacron` folder once your notes are back.
+
+### Notes put back into a folder sent to the internet
+
+Up to version 2026.1226.00, Datacron accepted a new folder in Google Drive, Proton Drive, Dropbox,
+Nextcloud or iCloud Drive. Your notes can be read there. If the page still offers **Use these
+notes** for that folder, press **Choose another copy**, put your notes back into the folder that
+Datacron proposes, then go to step 5. Otherwise, bring them back to this computer:
+
+1. Close your AI assistants and Datacron.
+2. Copy the whole folder, the one that holds `notes` and perhaps `memory`, to a short place such as
+   `C:\Vault`. Not in Documents nor on the Desktop: OneDrive or iCloud can send them. If a file
+   cannot be copied, stop there and keep the old folder.
+3. Open Datacron. On the **Vaults & Index** page, type the new `notes` folder in the field for your
+   notes and, if there is one, the new `memory` folder in the field for the memory. Click
+   **Save the vaults**.
+4. Configure your assistants again on the **MCP Clients** page, and choose again where the backups
+   go on the **Home** page.
+5. Once you have seen your notes in the new folder, delete the old folder, then delete it from the
+   Recycle Bin of the computer and from the recycle bin of the website too.
 
 ## What an archive holds
 
@@ -562,8 +584,9 @@ reused drive letter never receives a backup by mistake. To use a folder that los
 
 ### 2. Synced folders
 
-Datacron recognises **OneDrive** folders only. For any other synced folder (another cloud client,
-a redirected folder), `configure` says it treats it as an ordinary folder: add `--synced`.
+On the command line, Datacron recognises **OneDrive** folders only. For any other synced folder
+(another cloud client, a redirected folder), `configure` says it treats it as an ordinary folder:
+add `--synced`.
 
 The archives of a regular backup are not encrypted, and people who administer the account that holds the folder can read
 them. `configure` says so once and asks for confirmation, or takes `--acknowledge-cleartext`. It

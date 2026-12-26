@@ -639,3 +639,58 @@ out.card = card();
     words = _words(language)
     assert out["card"]["now"] == _fill(words["fail_unreadable"], path="/x.zip")
     assert words["damaged_locked"] not in out["card"]["facts"]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+@pytest.mark.parametrize(
+    ("reason", "params", "told"),
+    [
+        ("target", {"path": "/t", "online": "/x/Dropbox"}, True),
+        ("target", {"path": "/t"}, True),
+        ("room", {"folder": "/t", "needed": 2, "free": 1, "filled": False}, True),
+        ("target", {"path": "/t", "confined": True}, False),
+        ("gone", {"path": "/t"}, False),
+    ],
+    ids=["online", "refused", "room", "confined", "gone"],
+)
+def test_a_hidden_folder_field_is_said_to_come_back_with_the_words(
+    tmp_path: Path, language: str, reason: str, params: dict[str, Any], told: bool
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        f"""
+const ended = failed({json.dumps(reason)}, {json.dumps(params)});
+routes["/api/restore/look"] = () => [200, Object.assign(listed(), {{ job: ended }})];
+await open();
+await settle();
+out.hidden = card();
+""",
+    )
+    words = _words(language)
+    facts = out["hidden"]["facts"].split("\n")
+
+    assert out["hidden"]["target"] is False
+    expected = [words["target_after_words"]] if told else []
+    assert facts == [*expected, words["nothing_changed"]]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_shown_folder_field_needs_no_word_on_how_to_get_it(tmp_path: Path, language: str) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+copies = () => [real()];
+const ended = failed("target", { path: "/t" });
+routes["/api/restore/look"] = () => [200, Object.assign(listed(), { job: ended })];
+await open();
+await settle();
+out.card = card();
+""",
+    )
+
+    assert out["card"]["target"] is True
+    assert out["card"]["facts"] == _words(language)["nothing_changed"]

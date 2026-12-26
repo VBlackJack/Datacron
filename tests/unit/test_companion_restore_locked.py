@@ -799,3 +799,28 @@ def test_the_words_of_a_restore_stay_nowhere(
         pair = " ".join(words.split()[start : start + 2])
         assert pair not in said
         assert pair.encode() not in files
+
+
+@pytest.mark.parametrize("confined", [False, True], ids=["free", "confined"])
+def test_a_folder_in_a_drive_is_refused_before_a_locked_copy_is_read(
+    panel: Path,
+    made: tuple[Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    confined: bool,
+) -> None:
+    copy, words = made
+    drive = tmp_path.resolve() / "Proton Drive"
+    proved: list[object] = []
+    monkeypatch.setattr(locking.LockedView, "prove", lambda view, _check: proved.append(view))
+    monkeypatch.setattr(panel_restore, "_confined", lambda _in_use: confined)
+
+    job = _restore(panel, copy, drive / "Datacron", words)
+
+    assert (job["status"], job["reason"]) == ("failed", "target")
+    expected: dict[str, object] = {"path": str(drive / "Datacron"), "online": str(drive)}
+    if confined:
+        expected["confined"] = True
+    assert job["params"] == expected
+    assert proved == []
+    assert not drive.exists()
