@@ -9,9 +9,21 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Added
+
+- **Make a locked copy**, from the new **Locked copy** card of the Home page: one ZIP file, to put on the internet or on a USB stick, that opens only with 8 words. Datacron draws the words and gives them a 4-digit sheet number; you print the sheet or copy it by hand, then type or paste the words at each copy, and Datacron does not keep them. **If you lose them, nobody can open the copy.** A short text beside it says how to open it. Each copy is a new file, and Datacron deletes none. Making one needs free room on this computer, about twice the size of what is copied, three times when the copy stays on the same disk. It does not change the regular backups, their reminder or what goes into the emergency copy.
+- **What a locked copy holds**: what the emergency copy holds. The folders that Datacron only reads are not in it, and the page names them. A file whose name the archive cannot take is named as missing, and when Datacron cannot make its archive no readable copy is written instead. The Datacron installer is not put beside it: a new computer needs the internet, or the installer or 7-Zip brought another way. The name of the file (date, time and sheet number) and its size stay visible. The lock is WinZip AES-256 and the words hold 80 random bits, below 128; the notes on the computer and the other copies stay readable.
+- **Get my notes back from a copy** opens a locked copy with its 8 words. It also looks for locked copies in Downloads, on the Desktop, at the top of removable disks and, on Windows, in OneDrive folders; elsewhere, type the path. Without Datacron, a locked copy opens with 7-Zip, not by a double click in Windows: this was tried with the 7-Zip command line and the `tar` of Windows on small files; the 7-Zip window, Keka and PeaZip were not tried. Earlier versions cannot open a locked copy. `datacron import` and `datacron backup verify` say that the copy is locked and do not open it.
+
+### Changed
+
+- **The Emergency copy card shows how much is done** while the copy is being prepared.
+- **On a Mac, a backup kept only online is no longer opened**, so it is not downloaded: `datacron backup list --json` gives `null` for its `readable`.
+
 ### Fixed
 
-- **`THIRD-PARTY-NOTICES.txt` names six packages it left out**, with their licence texts: `cryptography`, `cffi` and `pycparser`, which come through an optional part of another package, and `packaging`, `pytest` and `setuptools`, parts of which the standalone programs take from the build environment. The programs themselves do not change.
+- **`THIRD-PARTY-NOTICES.txt` names six packages it left out**, with their licence texts: `cryptography`, `cffi` and `pycparser`, which came through an optional part of another package, and `packaging`, `pytest` and `setuptools`, parts of which the standalone programs take from the build environment. Datacron now also requires `cryptography` itself, 43.0.1 or later, for the locked copy. **Upgrade**: a pip environment that pins an older version must allow this one.
+- **The Emergency copy card follows a change of language at once.** What it already showed, such as the list of disks or the progress of a copy, stayed in the former language until the next redraw. A disk without a name of its own keeps the words it had when the copy started.
 
 ## [2026.1225.00] - 2026-12-25
 

@@ -44,7 +44,8 @@ holds back, another action of the panel.
 
 ``POST /api/emergency/start`` ``{"disk": id}`` -> job. 409 with ``code`` ``job_running``
 (follow that job), ``restore_running``,
-``disk_left``, ``profile_damaged``, ``no_vault``, ``folders_missing``,
+``locked_running`` (a locked copy is being made), ``disk_left``, ``profile_damaged``,
+``no_vault``, ``folders_missing``,
 or a reason of a failed job when the folder cannot be made on the disk; 403 in read-only
 mode. Every refusal carries ``error``, the sentence.
 
@@ -58,7 +59,8 @@ job::
 
     {"kind": "copy", "status": "running" | "done" | "failed" | "stopped",
      "step": "preparing" | "packing" | "writing" | "checking" | "finishing" | "aside",
-     "done": int, "total": int,    # bytes, in "writing", "checking" and "aside"; else 0
+     "done": int, "total": int,    # bytes, in "packing", "writing", "checking" and
+                                   # "aside"; else 0
      "files": int,                 # files gathered, in "preparing" and "packing"
      "seconds_left": int | null,
      "stalled_seconds": int,       # only while the disk is written or read; 0 under 30 s
@@ -135,6 +137,8 @@ from datacron.core.paths import openable_path, strip_prefix_from_error
 from datacron.i18n import t
 
 __all__ = [
+    "PanelJob",
+    "busy",
     "cancel_emergency_copy",
     "close_emergency_copy",
     "current_job",
@@ -182,12 +186,20 @@ class _Asked:
     not_copied: tuple[str, ...]
 
 
-class _Job(threading.Thread):
-    """One copy, in its own thread: closing or reloading the page does not stop it."""
+class PanelJob(threading.Thread):
+    """One long job of the panel that writes a copy, with its progress and its cancel.
 
-    def __init__(self, asked: _Asked) -> None:
+    It follows a copy as :class:`datacron.backup.emergency.Progress` asks. Closing or
+    reloading the page does not stop it. A subclass says what is made (``_make``), what
+    a failure adds (``_failed``) and what may stay after an unforeseen one.
+    """
+
+    # What may stay at the place when the failure is one nobody foresaw.
+    _LEFT_UNKNOWN = "folder"
+    _LOGGED = "Emergency copy failed unexpectedly"
+
+    def __init__(self) -> None:
         super().__init__(daemon=True)
-        self.asked = asked
         self.status = "running"
         self.current = "preparing"
         self.done = self.total = self.count = 0
@@ -199,12 +211,10 @@ class _Job(threading.Thread):
         self.outcome: dict[str, Any] = {}
         self.reason = ""
 
-    # What the copy reports, see :class:`datacron.backup.emergency.Progress`.
-
     @property
     def stoppable(self) -> bool:
-        """Before the copy has its final name, and while files are put beside it."""
-        return not self.final or self.current == ASIDE_STEP
+        """Before the copy has its final name."""
+        return not self.final
 
     def check(self) -> None:
         if self.stop.is_set() and self.stoppable:
@@ -235,52 +245,51 @@ class _Job(threading.Thread):
             if self.status == "running" and self.stoppable:
                 self.stop.set()
 
+    def _make(self) -> dict[str, Any]:
+        """Make the copy; return what a ``done`` job adds."""
+        raise NotImplementedError
+
+    def _failed(self, failure: CopyFailedError) -> dict[str, Any]:
+        """Return what a ``failed`` job adds."""
+        return {
+            "reason": failure.reason,
+            "detail": printable(failure.detail),
+            "needed": failure.needed,
+            "free": failure.free,
+            "left": failure.left,
+        }
+
+    def _forget(self) -> None:
+        """Drop what must not outlive the run, before the job says that it has ended."""
+
     def run(self) -> None:
-        asked = self.asked
+        status = "failed"
         try:
             _keep_awake(True)
-            result = make_copy(
-                asked.folder,
-                asked.vault,
-                asked.memory,
-                asked.settings,
-                system=asked.disk.system,
-                locale=asked.locale,
-                progress=self,
-                created=asked.created,
-                not_copied=asked.not_copied,
-            )
-            self.outcome = {
-                **_done(result),
-                "not_copied": [printable(path) for path in asked.not_copied],
-            }
-            self.status = "done"
+            self.outcome = self._make()
+            status = "done"
         except CopyStoppedError as exc:
             self.outcome = {"left": exc.left}
-            self.status = "stopped"
+            status = "stopped"
         except CopyFailedError as exc:
             self.reason = exc.reason
-            self.outcome = {
-                "reason": exc.reason,
-                "detail": printable(exc.detail),
-                "needed": exc.needed,
-                "free": exc.free,
-                "left": exc.left,
-            }
-            self.status = "failed"
+            self.outcome = self._failed(exc)
         except Exception as exc:  # an unforeseen failure is never read as a copy made
-            _LOGGER.exception("Emergency copy failed unexpectedly")
+            _LOGGER.exception(self._LOGGED)
             self.reason = "other"
-            self.outcome = {
-                "reason": "other",
-                "detail": printable(strip_prefix_from_error(exc)),
-                "needed": 0,
-                "free": 0,
-                "left": "folder",
-            }
-            self.status = "failed"
+            self.outcome = self._failed(
+                CopyFailedError(
+                    "other", left=self._LEFT_UNKNOWN, detail=strip_prefix_from_error(exc)
+                )
+            )
         finally:
+            self._forget()
             _keep_awake(False)
+            self.status = status
+
+    def _still_to_come(self) -> int:
+        """Bytes of the later steps, to be counted while the copy is written."""
+        return self.total  # it is read back afterwards
 
     def _seconds_left(self) -> int | None:
         spent = time.monotonic() - self.step_started
@@ -290,16 +299,16 @@ class _Job(threading.Thread):
             return None
         left = self.total - self.done
         if self.current == "writing":
-            left += self.total  # it is read back afterwards
+            left += self._still_to_come()
         return int(left * spent / self.done)
 
-    def answer(self, locale: str) -> dict[str, Any]:
+    def progress(self) -> dict[str, Any]:
+        """Return what every such job says of itself while and after it runs."""
         status = self.status
         silent = time.monotonic() - self.moved
         running = status == "running"
         stalled = running and self.current in _DISK_STEPS and silent >= _STALLED_AFTER_SECONDS
-        payload: dict[str, Any] = {
-            "kind": "copy",
+        return {
             "status": status,
             "step": self.current,
             "done": self.done,
@@ -309,15 +318,49 @@ class _Job(threading.Thread):
             "stalled_seconds": int(silent) if stalled else 0,
             "can_stop": running and self.stoppable,
             "stopping": running and self.stop.is_set() and self.stoppable,
+        }
+
+
+class _Job(PanelJob):
+    """One emergency copy."""
+
+    def __init__(self, asked: _Asked) -> None:
+        super().__init__()
+        self.asked = asked
+
+    @property
+    def stoppable(self) -> bool:
+        """Before the copy has its final name, and while files are put beside it."""
+        return not self.final or self.current == ASIDE_STEP
+
+    def _make(self) -> dict[str, Any]:
+        asked = self.asked
+        result = make_copy(
+            asked.folder,
+            asked.vault,
+            asked.memory,
+            asked.settings,
+            system=asked.disk.system,
+            locale=asked.locale,
+            progress=self,
+            created=asked.created,
+            not_copied=asked.not_copied,
+        )
+        return {**_done(result), "not_copied": [printable(path) for path in asked.not_copied]}
+
+    def answer(self, locale: str) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "kind": "copy",
+            **self.progress(),
             "disk": str(self.asked.disk.root),
             "disk_label": self.asked.disk_label,
             "folder": self.asked.folder.name,
             "removable": self.asked.disk.removable,
             "can_check": sys.platform == "win32",
         }
-        if not running:
+        if payload["status"] != "running":
             payload.update(self.outcome)
-        if status == "failed":
+        if payload["status"] == "failed":
             payload["message"] = _reason_sentence(self.reason, locale)
         return payload
 
@@ -345,7 +388,7 @@ def _done(result: CopyResult) -> dict[str, Any]:
     }
 
 
-class _Restore(Protocol):
+class _Other(Protocol):
     status: str
 
 
@@ -356,10 +399,20 @@ class _Slot:
     lock: threading.Lock = field(default_factory=threading.Lock)
     job: _Job | None = None
     # The job of :mod:`datacron.companion.restore`, kept apart: its answers differ.
-    restore: _Restore | None = None
+    restore: _Other | None = None
+    # The job of :mod:`datacron.companion.locked`.
+    locked: _Other | None = None
 
 
 _SLOT: Final = _Slot()
+
+
+def busy() -> str:
+    """Say which job runs: ``copy``, ``locked``, ``restore``, or nothing."""
+    for name, job in (("copy", _SLOT.job), ("locked", _SLOT.locked), ("restore", _SLOT.restore)):
+        if job is not None and job.status == "running":
+            return name
+    return ""
 
 
 def _reason_sentence(reason: str, locale: str) -> str:
@@ -545,10 +598,14 @@ def _start(context: _Context, vault: Path, settings: Settings, chosen: str) -> d
     disks, _looking = disks_in_reach(context.folders, seconds=ASKED_LOOK_SECONDS, only=chosen)
     disk = next((item for item in disks if not item.refused), None)
     with _SLOT.lock:
-        if _SLOT.job is not None and _SLOT.job.status == "running":
+        running = busy()
+        if running == "copy":
             raise _refusal("job_running", locale)
-        if _SLOT.restore is not None and _SLOT.restore.status == "running":
+        if running == "restore":
             raise _refusal("restore_running", locale)
+        if running == "locked":
+            sentence = t("companion.errors.locked_running", locale=locale)
+            raise _refusal("locked_running", locale, message=sentence)
         if disk is None:
             raise _refusal("disk_left", locale)
         created = datetime.now().astimezone()

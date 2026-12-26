@@ -306,9 +306,11 @@ désinstaller l'exécutable.
 
 ## Comment retrouver mes notes depuis une copie ?
 
-Branche la clé ou le disque, ouvre Datacron Companion, et sur la page **Accueil** appuie sur
-**Retrouver mes notes depuis une copie**, puis **Remettre mes notes en place**, puis
-**Utiliser ces notes**. Rien de ce qui est utilisé ne change avant ce dernier bouton. Les étapes, ce
+Branche la clé ou le disque, ou télécharge la copie sur l'ordinateur. Ouvre Datacron Companion, et
+sur la page **Accueil** appuie sur **Retrouver mes notes depuis une copie**. Pour une copie
+verrouillée, tape d'abord ses 8 mots et appuie sur **Ouvrir avec les 8 mots**. Appuie ensuite sur
+**Remettre mes notes en place**, puis **Utiliser ces notes**. Rien de ce qui est utilisé ne change
+avant ce dernier bouton. Les étapes, ce
 qui n'est pas remis, et quoi faire si l'ordinateur s'est arrêté en route sont dans
 [Retrouver tes notes depuis une copie](backup-and-transfer.md#retrouver-tes-notes-depuis-une-copie).
 

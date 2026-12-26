@@ -208,12 +208,56 @@ the protected heading through their context labels.
 
 ## Backup archives
 
-`datacron export` and `datacron backup` write ZIP archives that are **not encrypted**. They hold
-your notes, the history of the git repositories they take and, unless the archive is light or made
-with `--no-history`, the previous versions of your notes. With `--include-docs`, or when the runbook
-vault is the documents vault, they hold your private documents too. Secrets you have since removed may still be in those histories, and secret redaction
-does not apply to archives. A synced destination uploads what it receives: choose one only if that
-is acceptable. See [Backup, export and import](backup-and-transfer.md).
+`datacron export` and `datacron backup` write ZIP archives that are **not encrypted**. Only the
+[locked copy](#locked-copy), made in the Companion, is encrypted. These archives hold your notes,
+the history of the git repositories they take and, unless the archive is light or made with
+`--no-history`, the previous versions of your notes. With `--include-docs`, or when the runbook
+vault is the documents vault, they hold your private documents too. Secrets you have since removed
+may still be in those histories, and secret redaction does not apply to archives. A synced
+destination uploads what it receives: choose one only if that is acceptable. See [Backup, export and
+import](backup-and-transfer.md).
+
+## Locked copy
+
+The Companion can make a locked copy: a ZIP holding one entry, the usual Datacron archive, locked
+with WinZip AES-256 (AE-2) under a password of 8 words. The regular backups, `datacron export` and
+the emergency copy are unchanged and readable.
+
+**What the lock protects:** the content of that file, which includes the names of the notes and how
+many there are.
+
+**What anyone who has the file sees:** its name (date, time, sheet number), its size (close to that
+of the compressed notes), the ZIP comment (format number and sheet number), the name of the entry
+inside, which says the language, and its time. The sheet number is computed from the words (scrypt),
+so copies made with the same words show the same number. For one copy, testing a guess against it
+costs more than trying the lock itself. Someone who holds the copies of many different people can
+sort the same guess among all of them at once by the sheet number, a gain of about 13 bits on 80.
+The text left beside the copy says that it is a Datacron locked copy and how to open it; it holds no
+words and no path.
+
+**Strength.** The words hold 80 random bits. That is below 128 bits, the usual mark for a secret that
+must last. The format fixes the derivation at PBKDF2-HMAC-SHA1 with 1,000 rounds, which slows each
+guess very little, and nothing limits the number of guesses on a file someone has taken. The words
+are drawn by Datacron, not chosen.
+
+**What it does not protect against:**
+
+- Loss or replacement: whoever can write to the folder can delete the file or put another in its
+  place. A changed byte of the locked content is detected, and Datacron checks the whole copy before
+  restoring. The file name and the sheet number are not covered. The lock does not say who made a
+  copy: whoever knows the words can make another.
+- Someone who has the words, or a program running on the computer that can read the screen, the
+  keyboard or the clipboard. Datacron keeps the words in no file, setting or log, but the printed
+  sheet holds them, and Windows may keep what you copy.
+- The other copies of the notes: the notes on the computer, the regular backups, the emergency
+  copies and the files taken out of a locked copy stay readable.
+- While a copy is being made, the files are first copied, then the archive is built, both unlocked,
+  in folders named `datacron-backup-...` of the temporary folder of the computer, and removed at the
+  end. If the computer stops or the process is killed, they can stay there, to be deleted by hand,
+  until a later Datacron copy or backup, more than a day later, removes them.
+
+The format can be opened without Datacron. It was tried here with the 7-Zip command line and the
+`tar` of Windows, on small files; the 7-Zip window, Keka and PeaZip were not tried.
 
 ## Content-hash output
 

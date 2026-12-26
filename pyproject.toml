@@ -67,6 +67,10 @@ dependencies = [
     "click>=8.2",
     # MCP server (Phase 0 Sem 2)
     "mcp>=2.3.0,<3",
+    # Locked copies (backup/locked.py): AES only. 43.0.1 has abi3 wheels usable on
+    # Python 3.11 to 3.13 for Windows amd64, Linux x86_64 and aarch64 (manylinux and
+    # musllinux) and macOS universal2; none for Windows on ARM.
+    "cryptography>=43.0.1",
     # Indexing (Phase 0 Sem 2-3)
     "aiosqlite>=0.20",
     "mistletoe>=1.3",

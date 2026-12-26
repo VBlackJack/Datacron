@@ -285,9 +285,10 @@ manually and project registrations for other vaults may remain; remove them with
 
 ## How do I get my notes back from a copy?
 
-Plug in the stick or disk, open Datacron Companion, and on the **Home** page press
-**Get my notes back from a copy**, then **Put my notes back**, then **Use these notes**. Nothing in
-use changes before that last button. The steps, what is not put back, and what to do if the computer
+Plug in the stick or disk, or download the copy to the computer. Open Datacron Companion, and on the
+**Home** page press **Get my notes back from a copy**. For a locked copy, first type its 8 words and
+press **Open with the 8 words**. Then press **Put my notes back**, then **Use these notes**. Nothing
+in use changes before that last button. The steps, what is not put back, and what to do if the computer
 stopped on the way are in
 [Get your notes back from a copy](backup-and-transfer.md#get-your-notes-back-from-a-copy).
 

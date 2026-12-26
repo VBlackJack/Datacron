@@ -209,6 +209,7 @@ jobs:
           tests/unit/test_enterprise_policy.py tests/unit/test_companion_and_features.py
           tests/unit/test_doctor.py tests/unit/test_get_note_as_of.py
           tests/unit/test_stats.py tests/unit/core tests/unit/installers
+          tests/unit/test_backup_locked.py
           tests/unit/mcp/test_resources.py
 
   quality-gate:

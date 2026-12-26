@@ -39,9 +39,10 @@ from pathlib import Path
 from typing import IO, Any, Final, TypeAlias, TypeVar
 
 from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
-from datacron.backup.archive import MANIFEST_NAME, MAX_MANIFEST_BYTES, cloud_only
+from datacron.backup.archive import MANIFEST_NAME, MAX_MANIFEST_BYTES, Opener, cloud_only
 from datacron.backup.destinations import begin_look, marker_of, require_marked
 from datacron.backup.layout import DOCS_ROLE, LAYOUT_SINGLE, MEMORY_ROLE
+from datacron.backup.locked import LockedCopyError
 from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, verify_named_archive
 from datacron.backup.settings import ArchiveRecord, BackupProfile
 from datacron.backup_health import find_profile, read_backup_health
@@ -359,6 +360,17 @@ def _documents_prefix(folders: list[dict[str, str]]) -> str:
     return ""
 
 
+@contextmanager
+def _zipped(path: Path, opener: Opener | None) -> Iterator[zipfile.ZipFile]:
+    """Open the archive at ``path``, or what ``opener`` gives of a locked copy."""
+    if opener is None:
+        with zipfile.ZipFile(path) as archive:
+            yield archive
+    else:
+        with opener() as content, zipfile.ZipFile(content) as archive:
+            yield archive
+
+
 def _real_names(archive: zipfile.ZipFile) -> dict[str, str]:
     """Return the real name of every member stored under a shorter one.
 
@@ -369,14 +381,14 @@ def _real_names(archive: zipfile.ZipFile) -> dict[str, str]:
     return {row["stored"]: f"{row['role']}/{row['path']}" for row in rows if "stored" in row}
 
 
-def _other_notes(path: Path) -> _Counted | None:
+def _other_notes(path: Path, opener: Opener | None = None) -> _Counted | None:
     """Count the person's other notes in the directory of an archive; None when not known.
 
     ``docs/`` holds the documents vault and ``memory/`` the memory vault, whose other
     files a run with the other notes also takes.
     """
     try:
-        with zipfile.ZipFile(path) as archive:
+        with _zipped(path, opener) as archive:
             names = archive.namelist()
             with archive.open(MANIFEST_NAME) as member:
                 manifest = _manifest_head(member)
@@ -384,7 +396,7 @@ def _other_notes(path: Path) -> _Counted | None:
             return None
         # Format 2 means that some names were shortened: count and compare the real ones.
         if manifest["format_version"] > 1:
-            with zipfile.ZipFile(path) as archive:
+            with _zipped(path, opener) as archive:
                 real = _real_names(archive)
             names = [real.get(name, name) for name in names]
         # In a single vault one root serves both roles: the role of a folder says nothing.
@@ -411,6 +423,7 @@ def _other_notes(path: Path) -> _Counted | None:
         RecursionError,
         zipfile.BadZipFile,
         zlib.error,
+        LockedCopyError,
     ):
         return None
     paths: set[str] = set()
@@ -435,11 +448,14 @@ def _other_notes(path: Path) -> _Counted | None:
     return _Counted(frozenset(paths), apart)
 
 
-def _held(path: Path, *, read: bool = False) -> _Counted | None:
+def _held(path: Path, *, read: bool = False, opener: Opener | None = None) -> _Counted | None:
     """Return the count of one archive, reading it only when the file has changed.
 
-    ``read`` says the whole file has just been read: opening it downloads nothing.
+    ``read`` says the whole file has just been read: opening it downloads nothing. The
+    count of a locked copy, read through ``opener``, is not kept.
     """
+    if opener is not None:
+        return _other_notes(path, opener)
     try:
         status = os.stat(path)
     except (OSError, ValueError):

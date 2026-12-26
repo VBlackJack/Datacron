@@ -74,6 +74,8 @@ jobs:
             "$SMOKE_VENV/bin/datacron" --help >/dev/null
             test -x "$SMOKE_VENV/bin/datacron-mcp"
             "$SMOKE_VENV/bin/python" -I -c "from datacron.cli import mcp_entry; import datacron.mcp.server"
+            # A wheel without the word lists or the AES library must not be published.
+            "$SMOKE_VENV/bin/python" -I -c "import datacron.backup.locked; from datacron.backup import words; assert all(len(words._word_list(code)) == words.LIST_SIZE for code in ('fr', 'en'))"
           )
 
       - name: Upload distributions

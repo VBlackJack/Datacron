@@ -80,12 +80,24 @@ from datacron.companion.inbox import (
     revert_companion_inbox,
     review_companion_inbox,
 )
+from datacron.companion.locked import (
+    cancel_locked_copy,
+    check_locked_words,
+    close_locked_copy,
+    draw_locked_words,
+    get_locked_progress,
+    judge_locked_folder,
+    look_for_places,
+    measure_locked_copy,
+    start_locked_copy,
+)
 from datacron.companion.restore import (
     cancel_restore,
     close_restore,
     get_restore_progress,
     look_for_copies,
     start_restore,
+    unlock_copy,
 )
 from datacron.companion.ui import render_companion_html
 from datacron.config_contract import (
@@ -180,9 +192,19 @@ _POST_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/emergency/close": close_emergency_copy,
     # Neither is the restore, which shares the one job slot of the copy.
     "/api/restore/look": look_for_copies,
+    "/api/restore/unlock": unlock_copy,
     "/api/restore/start": start_restore,
     "/api/restore/cancel": cancel_restore,
     "/api/restore/close": close_restore,
+    # Nor the locked copy, in the same slot.
+    "/api/locked/look": look_for_places,
+    "/api/locked/folder": judge_locked_folder,
+    "/api/locked/measure": measure_locked_copy,
+    "/api/locked/words": draw_locked_words,
+    "/api/locked/check": check_locked_words,
+    "/api/locked/start": start_locked_copy,
+    "/api/locked/cancel": cancel_locked_copy,
+    "/api/locked/close": close_locked_copy,
     "/api/migrate": run_companion_migration,
     "/api/notes": list_companion_notes,
     "/api/search": run_companion_search,
@@ -203,6 +225,7 @@ _GET_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/emergency/progress": get_emergency_progress,
     "/api/inbox": list_companion_inbox,
     "/api/inbox/diff": get_companion_inbox_diff,
+    "/api/locked/progress": get_locked_progress,
     "/api/restore/progress": get_restore_progress,
     "/api/state": _state_route,
     "/api/stats": get_companion_stats,

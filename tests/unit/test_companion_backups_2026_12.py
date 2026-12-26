@@ -192,8 +192,8 @@ def test_a_slow_folder_is_waited_for_a_set_time_and_said_unknown(
             release.wait(30)
         real(records, found)
 
+    # _PRESENCE_SECONDS is not lowered: the folder that answers has to do so within it.
     monkeypatch.setattr(backups, "_look_at", slow)
-    monkeypatch.setattr(backups, "_PRESENCE_SECONDS", 0.5)
 
     started = time.monotonic()
     try:

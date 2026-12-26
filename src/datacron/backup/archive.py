@@ -37,7 +37,7 @@ import zipfile
 import zlib
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -85,6 +85,7 @@ from datacron.backup.leftovers import (
     remove_temporary_folders,
     temporary_folder,
 )
+from datacron.backup.locked import LockedView, is_locked_name, read_label
 from datacron.backup.rotation import INCOMPLETE_KEPT
 from datacron.core.config import (
     DEFAULT_HISTORY_RETENTION_DAYS,
@@ -125,6 +126,7 @@ __all__ = [
     "SHORTENED_LIST_NAME",
     "ArchiveEntry",
     "Manifest",
+    "Opener",
     "Problem",
     "Snapshot",
     "Watch",
@@ -203,6 +205,8 @@ _ZIP_ENCRYPTED_FLAG: Final[int] = 0x1
 MAX_JOURNAL_LINE_BYTES: Final[int] = 16 * 1024**2
 # A cloud placeholder: opening it would download the whole archive.
 _CLOUD_ONLY_ATTRIBUTES: Final[int] = 0x1000 | 0x40000 | 0x400000
+# macOS: the name is here, the content is only online. Windows has attributes instead.
+_SF_DATALESS: Final[int] = 0x40000000
 _MAX_LISTED: Final[int] = 10
 # Fed to the compression probe at a time, so that it can stop early.
 _PROBE_SLICE_BYTES: Final[int] = 64 * 1024
@@ -256,6 +260,10 @@ _LOCKED_ONLY: Final[tuple[str, ...]] = (
 PhaseHook = Callable[[str], None]
 
 
+def _nothing_packed(_done: int, _total: int) -> None:
+    """Follow nothing."""
+
+
 def _nothing(_value: int) -> None:
     """Nobody follows the progress."""
 
@@ -275,6 +283,9 @@ class Watch:
     on_send: Callable[[int], None] = _nothing
     on_sent: Callable[[int], None] = _nothing
     on_read: Callable[[int], None] = _nothing
+    # The bytes of the files written into the archive so far, and their sum. Never
+    # called while the writer locks are held.
+    on_pack: Callable[[int, int], None] = _nothing_packed
     # The number of files gathered so far.
     on_file: Callable[[int], None] = _nothing
     lock_wait_seconds: float = 10.0
@@ -1824,6 +1835,9 @@ def write_archive(
         emptied=tuple(snapshot.emptied),
     )
     check = _no_check if watch is None else watch.check
+    packed = _nothing_packed if watch is None else watch.on_pack
+    done, total = 0, sum(entry.size for entry in entries)
+    packed(done, total)
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         for item, entry in zip(staged, entries, strict=True):
             check()
@@ -1835,6 +1849,8 @@ def write_archive(
                     # Between chunks too: one large file must not hold a cancel back.
                     check()
                     member.write(chunk)
+                    done += len(chunk)
+                    packed(done, total)
         text = shortened_list(short) if short else b""
         # The list only helps a person: past what a reader accepts, it is left out, and
         # the manifest keeps the real names.
@@ -2131,15 +2147,75 @@ def _create(
             candidate = _suffixed(wanted, number)
 
 
+# Gives an already open archive, used in place of opening its path. What reads it
+# neither closes it nor counts on its position: one file serves several readings.
+Opener = Callable[[], AbstractContextManager["IO[bytes] | LockedView"]]
+
+
+def _holds_manifest(path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return MANIFEST_NAME in archive.namelist()
+    except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile):
+        return False
+
+
+def _is_locked_copy(path: Path) -> bool:
+    target = openable_path(path)
+    try:
+        label = read_label(target)
+    except OSError:
+        label = None
+    if label is not None:
+        return True
+    # A name alone does not make a lock: a readable archive can carry it.
+    return is_locked_name(path.name) is not None and not _holds_manifest(target)
+
+
 @contextmanager
-def _opened(path: Path) -> Iterator[zipfile.ZipFile]:
+def _unlocked_only(path: Path) -> Iterator[None]:
+    """Say that a locked copy is one: it is refused here, and it is not damaged."""
+    try:
+        yield
+    except (
+        BackupError,
+        zipfile.BadZipFile,
+        zlib.error,
+        EOFError,
+        RuntimeError,
+        UnicodeDecodeError,  # zipfile, on a damaged entry name
+    ) as exc:
+        if not _is_locked_copy(path):
+            raise
+        raise BackupError("backup.error.locked_copy", path=str(path)) from exc
+
+
+@contextmanager
+def _zip_of(path: Path, opener: Opener | None) -> Iterator[zipfile.ZipFile]:
+    if opener is None:
+        with _unlocked_only(path), zipfile.ZipFile(openable_path(path)) as archive:
+            yield archive
+    else:
+        with opener() as stream, zipfile.ZipFile(stream) as archive:
+            yield archive
+
+
+@contextmanager
+def _opened(path: Path, opener: Opener | None = None) -> Iterator[zipfile.ZipFile]:
     """Open an archive, turning every way a damaged ZIP fails into one refusal."""
     try:
-        with zipfile.ZipFile(openable_path(path)) as archive:
+        with _zip_of(path, opener) as archive:
             yield archive
     except FileNotFoundError as exc:
         raise BackupError("backup.error.archive_missing", path=str(path)) from exc
-    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, RuntimeError) as exc:
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        lzma.LZMAError,
+        EOFError,
+        RuntimeError,
+        UnicodeDecodeError,
+    ) as exc:
         raise BackupError("backup.error.corrupt", path=str(path), detail=str(exc)) from exc
 
 
@@ -2198,7 +2274,10 @@ def _verify_members(
 
 def cloud_only(status: os.stat_result) -> bool:
     """Whether opening this file would download it from a cloud folder."""
-    return bool(getattr(status, "st_file_attributes", 0) & _CLOUD_ONLY_ATTRIBUTES)
+    return bool(
+        getattr(status, "st_file_attributes", 0) & _CLOUD_ONLY_ATTRIBUTES
+        or getattr(status, "st_flags", 0) & _SF_DATALESS
+    )
 
 
 def archive_readable(path: Path) -> bool | None:
@@ -2224,21 +2303,23 @@ def verify_archive(
     *,
     check: Callable[[], None] = _no_check,
     on_file: Callable[[], None] = _no_check,
+    opener: Opener | None = None,
 ) -> Manifest:
     """Prove every file, name, hash, and the journal, configuration and identities.
 
     ``check`` is called before each file and each of its chunks, and may raise to stop.
     ``on_file`` is called once per file, before it is read: it is what counts them.
+    ``opener``, when given, is read in place of ``path``, which only names the archive.
     """
-    with _opened(path) as archive:
+    with _opened(path, opener) as archive:
         manifest = _read_members(archive)
         _verify_members(archive, manifest, None, check, on_file)
     return manifest
 
 
-def read_manifest(path: Path) -> tuple[Manifest, tuple[str, ...]]:
+def read_manifest(path: Path, *, opener: Opener | None = None) -> tuple[Manifest, tuple[str, ...]]:
     """Return what the manifest says and the entry names, without reading the files."""
-    with _opened(path) as archive:
+    with _opened(path, opener) as archive:
         return _read_members(archive), tuple(archive.namelist())
 
 
@@ -2261,6 +2342,7 @@ def extract_archive(
     *,
     check: Callable[[], None] = _no_check,
     on_file: Callable[[], None] = _no_check,
+    opener: Opener | None = None,
 ) -> tuple[Manifest, list[tuple[str, str]], list[tuple[str, str]]]:
     """Verify and write every file under the folder of its role, restoring its mtime.
 
@@ -2269,7 +2351,7 @@ def extract_archive(
     ``check`` is called before each file and each of its chunks, and may raise to stop.
     ``on_file`` is called once per file, before it is written.
     """
-    with _opened(path) as archive:
+    with _opened(path, opener) as archive:
         manifest = _read_members(archive)
         written, renamed, merged = _verify_members(archive, manifest, roots, check, on_file)
     _make_git_folders(manifest.files, written)

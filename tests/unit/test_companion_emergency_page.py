@@ -107,7 +107,7 @@ def _page(tmp_path: Path, language: str, scenario: str) -> dict[str, Any]:
 
 def test_the_card_is_in_the_page_before_any_state_and_is_named_for_a_screen_reader() -> None:
     html = render_companion_html("t", i18n=companion_i18n_bundle("en"), nonce="n")
-    card = html[html.index('id="emergency-card"') : html.index('id="restore-card"')]
+    card = html[html.index('id="emergency-card"') : html.index('id="locked-card"')]
 
     assert '<div class="card" id="emergency-card">' in html
     assert 'aria-controls="emergency-view" data-i18n="emergency.open"' in card
@@ -1200,3 +1200,92 @@ def test_the_guide_says_which_disk_is_chosen_outside_windows(language: str, sent
     guide = (_LOCALES.parents[3] / "docs" / language / "backup-and-transfer.md").read_text("utf-8")
 
     assert sentence in " ".join(guide.split())
+
+
+def _switch(language: str) -> str:
+    """Script of a change of language."""
+    bundle = json.dumps(companion_i18n_bundle(language))
+    return f"""
+const toOther = async () => {{
+  await applyLanguage({{ i18n: {bundle},
+    profile_snapshot: STATE.profile_snapshot }}, "{language}");
+  await settle();
+}};
+"""
+
+
+@needs_node
+def test_a_change_of_language_looks_for_the_disks_of_the_open_card_again(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        "en",
+        _switch("fr")
+        + """
+disks = [listed([stick(), other()])];
+await click("btn-emergency-open");
+await pick(1);
+disks = [listed([stick({ label: "Cle USB (E:)" }), other()])];
+await toOther();
+out.radios = radios();
+out.looks = sent("/api/emergency/disks").length;
+""",
+    )
+
+    assert "Cle USB (E:)" in out["radios"][0]["text"]
+    assert [row["checked"] for row in out["radios"]] == [False, True]
+    assert out["looks"] == 2
+
+
+@needs_node
+def test_a_change_of_language_redraws_a_running_copy_without_looking_for_disks(
+    tmp_path: Path,
+) -> None:
+    out = _page(
+        tmp_path,
+        "en",
+        _switch("fr")
+        + """
+// No answer of the progress comes: only the change of language redraws the card.
+const reply = apiCall;
+apiCall = (path, ...rest) => path === "/api/emergency/progress"
+  ? new Promise(() => {}) : reply(path, ...rest);
+progress = [job({ step: "writing" })];
+routes["/api/emergency/start"] = () => [200, job({ step: "writing" })];
+await copying();
+const before = sent("/api/emergency/disks").length;
+await toOther();
+out.now = said("emergency-now");
+out.looks = sent("/api/emergency/disks").length - before;
+""",
+    )
+
+    step = _words("fr")["step_writing"].replace("{disk}", "USB stick (E:)")
+    assert out == {"now": step, "looks": 0}
+
+
+@needs_node
+def test_a_change_of_language_takes_the_reason_of_a_failed_copy_again(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        "en",
+        _switch("fr")
+        + """
+const broken = (message) => job({ status: "failed", reason: "gone", message: message,
+  needed: 0, free: 0, left: "nothing", can_stop: false });
+routes["/api/emergency/start"] = () => [200, broken("The disk left.")];
+await copying();
+out.before = said("emergency-now");
+STATE.emergency = { job: broken("Le disque est parti.") };
+await toOther();
+out.after = said("emergency-now");
+STATE.emergency = { job: null };
+await toOther();
+out.gone = [said("emergency-now"), shown("emergency-view")];
+""",
+    )
+
+    assert out == {
+        "before": "The disk left.",
+        "after": "Le disque est parti.",
+        "gone": ["Le disque est parti.", True],
+    }

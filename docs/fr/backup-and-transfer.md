@@ -4,7 +4,9 @@
 
 Datacron écrit un seul type d'archive, qui sert aux sauvegardes régulières et au changement
 d'ordinateur. C'est un fichier ZIP ordinaire, lisible sans Datacron, avec un `manifest.json` qui
-liste chaque fichier, sa taille et son SHA-256.
+liste chaque fichier, sa taille et son SHA-256. La seule archive qui ne se lit pas librement est la
+[copie verrouillée](#une-copie-verrouillée-pour-internet-ou-une-clé) : la même archive, derrière
+8 mots.
 
 ## Tout emporter maintenant : la copie d'urgence
 
@@ -48,21 +50,134 @@ l'écriture, mais pas sur le disque lui-même.
 
 Pour retrouver les notes dans Datacron, suis la section suivante.
 
+## Une copie verrouillée, pour internet ou une clé
+
+Pour quand tu veux mettre tes notes ailleurs, sur internet (OneDrive, Google Drive, Proton
+Drive...) ou sur une clé USB, sans que la personne qui les trouve puisse les lire. C'est un seul
+fichier, ouvert par 8 mots. Il te faut le panneau de contrôle (**Datacron Companion**).
+
+1. Sur la page **Accueil**, dans **Copie verrouillée**, appuie sur
+   **Faire une copie verrouillée**.
+2. Choisis où la poser, puis appuie sur **Continuer**. Le panneau propose le dernier endroit
+   utilisé, tes comptes OneDrive (sous Windows), tes autres disques (clé, disque USB, second disque de
+   l'ordinateur) et le dossier Téléchargements de cet ordinateur (pour envoyer ensuite le fichier
+   avec ton navigateur). **Autre dossier** prend un chemin que tu tapes : sur Mac ou Linux, c'est le
+   moyen d'atteindre ton dossier OneDrive.
+3. La première fois, appuie sur **Créer 8 nouveaux mots**. Appuie sur **Imprimer la feuille**, ou
+   recopie à la main les 8 mots et le numéro de feuille à 4 chiffres. Puis appuie sur
+   **J'ai gardé mes mots**.
+4. Tape ou colle les 8 mots, puis appuie sur **Faire la copie**.
+5. Laisse Datacron ouvert jusqu'à ce que la page dise que la copie est faite. Ne ferme pas le capot
+   de l'ordinateur, et laisse la clé ou le disque branché.
+6. Si le fichier part sur internet, attends qu'il soit entièrement envoyé. Si tu l'as fait dans
+   Téléchargements, envoie-le toi-même, avec le texte qui est à côté.
+
+**Si tu perds les mots, personne ne peut ouvrir la copie, pas même Datacron.** Il ne les garde pas :
+tu les tapes ou les colles à chaque copie.
+
+- Ne prends pas les mots en photo, ne les écris pas dans tes notes, et ne les range pas dans le même
+  compte que la copie. Un gestionnaire de mots de passe convient. Range la feuille loin de
+  l'ordinateur.
+- Reprends les mêmes mots la fois suivante. Si tu en crées de nouveaux, garde les deux feuilles :
+  chaque copie ne s'ouvre qu'avec les mots qui l'ont faite, et le nom du fichier finit par le numéro
+  de leur feuille.
+- **Avec les mots et une copie, n'importe qui peut tout lire.**
+
+**Ce qu'elle contient :** la même chose que la [copie d'urgence](#tout-emporter-maintenant--la-copie-durgence) :
+tes notes, ce que tes assistants retiennent, leurs versions précédentes et les autres fichiers de
+ces dossiers. Pas les dossiers que Datacron ne fait que lire : la page
+les nomme, avant la copie et à la fin. Trois différences :
+
+- un fichier dont le nom est trop long, ou contient `?` ou `:`, n'est **pas** dans la copie, ni
+  posé à côté : la page le nomme comme manquant, comme un fichier qui n'a pas pu être lu ;
+- l'installeur de Datacron n'est pas posé à côté : sur un nouvel ordinateur, télécharge-le ;
+- quand Datacron ne peut pas faire son archive (un fichier de réglages abîmé, par exemple), rien
+  de lisible n'est écrit à la place : la page renvoie alors à la copie d'urgence.
+
+**Ce qui se voit sans les mots :** le nom du fichier (date, heure et numéro de feuille), sa taille,
+et le fait que c'est une copie verrouillée de Datacron. Ni tes notes, ni leurs noms.
+
+**Le verrou ne protège que cette copie.** Les notes sur l'ordinateur, les sauvegardes régulières et
+les copies d'urgence restent lisibles. Sur un compte en ligne ou un disque amovible que Datacron
+reconnaît, la page te prévient quand elle y trouve tes dossiers de notes ou des sauvegardes de
+Datacron. Elle ne voit pas tout : regarde toi-même.
+
+Chaque copie est un nouveau fichier. Datacron n'en fait aucune de lui-même, n'efface pas les
+anciennes, et le rappel de sauvegarde ne les compte pas.
+
+**Pour retrouver les notes**, voir [la section suivante](#retrouver-tes-notes-depuis-une-copie).
+
+### Ouvrir une copie verrouillée sans Datacron
+
+Sous Windows, un double clic ne suffit pas : l'Explorateur de fichiers ne sait pas ouvrir ce
+fichier.
+
+1. Si la copie est sur internet, télécharge-la sur l'ordinateur.
+2. Installe [7-Zip](https://www.7-zip.org).
+3. Fais un clic droit sur la copie (sous Windows 11, puis **Afficher plus d'options**), choisis
+   **7-Zip**, puis **Extraire Ici**.
+4. Tape les 8 mots : en minuscules, sans accents, avec un seul espace entre deux mots.
+5. Un second fichier `.zip` sort. Ouvre-le : il ne demande aucun mot de passe.
+
+Si tu ne peux pas installer 7-Zip, Windows a son propre outil, `tar`, qui s'utilise en tapant une
+ligne. Ouvre le dossier de la copie, fais un clic droit dans un espace vide et choisis
+**Ouvrir dans le Terminal** (Windows 11). Tape cette ligne, avec le nom de ton fichier à la place de
+`copy.zip` et tes mots à la place de `les 8 mots`, en gardant les guillemets, puis appuie sur
+**Entrée** :
+
+```
+tar -xf "copy.zip" --passphrase "les 8 mots"
+```
+
+Le second fichier `.zip` sort dans le même dossier. **Le terminal peut garder cette ligne, avec tes
+mots, même après sa fermeture :** ne le fais pas sur l'ordinateur de quelqu'un d'autre. La feuille
+imprimée ne cite pas cet outil, mais il fait partie de Windows : tu peux y taper tes mots.
+
+Sur Mac ou Linux, prends un programme qui ouvre les fichiers ZIP protégés par mot de passe
+(AES-256), par exemple Keka ou PeaZip.
+
+Ce qui a été essayé : la ligne de commande de 7-Zip et le `tar` de Windows, sur de petits fichiers.
+Les étapes ci-dessus dans la fenêtre de 7-Zip, Keka et PeaZip n'ont pas été essayés avec une copie
+verrouillée.
+
+- Si le programme dit que le mot de passe est mauvais ou que les données sont erronées, la copie
+  n'est pas forcément abîmée : relis les mots, supprime le fichier `.zip` qui vient de sortir (pas
+  la copie), puis recommence. Si cela échoue encore, prends une autre copie.
+- Si tu n'as pas d'autre copie, ne supprime pas le fichier sorti la dernière fois : ouvre-le. La
+  plupart des notes peuvent encore y être.
+- Si le second `.zip` sort sans que les mots aient été demandés, arrête : ce n'est pas ta copie.
+- Ne tape jamais les mots dans la fenêtre qui s'ouvre quand tu télécharges la copie.
+- Sur l'ordinateur de quelqu'un d'autre, supprime ensuite ce que tu as sorti.
+
+**Les faits techniques.** Un ZIP à une seule entrée, verrouillé en AES-256 de WinZip (AE-2). Les
+mots viennent d'une liste de 2 048, en français ou en anglais, et portent 80 bits aléatoires, ce qui
+est moins que 128 bits : voir la [frontière de sécurité](security-boundary.md#copie-verrouillée). Sur
+un disque FAT32, une copie de plus de 4 Go est refusée. Faire une copie demande de la place libre sur
+cet ordinateur, environ deux fois la taille de ce qui est copié, trois fois quand la copie reste sur
+le même disque. Les dépôts git des dossiers vont dans la copie avec leur historique. Les commandes
+`datacron import` et `datacron backup verify` n'ouvrent pas une copie verrouillée.
+
 ## Retrouver tes notes depuis une copie
 
 Pour un nouvel ordinateur, un dossier de notes perdu, ou des notes qu'on te remet. Il faut la clé ou
-le disque qui porte la copie, et le panneau de contrôle (**Datacron Companion**). Aucune commande à
-taper.
+le disque qui porte la copie, ou la copie dans un fichier reçu ou téléchargé, et le panneau de
+contrôle (**Datacron Companion**). Aucune commande à taper.
 
 1. Branche la clé ou le disque. Si Windows l'affiche avec un cadenas, ouvre-le d'abord dans
-   l'Explorateur de fichiers.
+   l'Explorateur de fichiers. Si la copie est sur internet, télécharge-la d'abord sur cet
+   ordinateur, dans Téléchargements par exemple.
 2. Ouvre **Datacron Companion** depuis le menu Démarrer. Si Datacron n'est pas sur l'ordinateur,
    lance `Datacron-Setup.exe` depuis le dossier de la copie (ou télécharge-le depuis la
    [dernière version](https://github.com/VBlackJack/datacron/releases/latest)), garde ce qui est
-   proposé, et coche **Ouvrir Datacron Companion** à la dernière page.
+   proposé, et coche **Ouvrir Datacron Companion** à la dernière page. Une copie verrouillée n'a
+   pas d'installeur à côté d'elle : télécharge-le.
 3. Sur la page **Accueil**, appuie sur **Retrouver mes notes depuis une copie**.
-4. Une copie est déjà choisie : la plus récente qui contient tes propres notes, complète ou non.
-   Vérifie-la dans la liste. Le nouveau dossier est déjà rempli.
+4. Une copie est déjà choisie : la plus récente des copies lisibles qui contiennent tes propres
+   notes, complète ou non. Une copie verrouillée n'est choisie d'avance que quand aucune copie
+   lisible n'est utilisable : si une copie verrouillée de la liste est plus récente, choisis-la
+   toi-même. Vérifie le choix dans la liste. Le nouveau dossier est déjà rempli. Pour une
+   [copie verrouillée](#une-copie-verrouillée-pour-internet-ou-une-clé), tape d'abord ses 8 mots et
+   appuie sur **Ouvrir avec les 8 mots** : le nouveau dossier apparaît une fois la copie ouverte.
 5. Appuie sur **Remettre mes notes en place**. Laisse le disque branché et Datacron ouvert pendant
    ce temps. Tu peux annuler.
 6. Quand la page dit que tes notes sont revenues, appuie sur **Utiliser ces notes**.
@@ -75,8 +190,18 @@ dossier ; la copie est seulement lue. Garde la copie tant que tu n'as pas vu tes
 sauvegarde que cet ordinateur connaît déjà. Sous Windows, le disque de Windows n'est pas fouillé ;
 sous macOS et Linux, les disques montés sous `/Volumes`, `/media`, `/run/media` et `/mnt` le sont.
 
+**Les copies verrouillées** sont aussi cherchées dans Téléchargements, sur le Bureau, à la racine des disques que tu
+peux débrancher et, sous Windows, dans tes dossiers OneDrive (à leur racine et dans les dossiers
+nommés `Datacron ...`). Sur Mac ou Linux, tape le chemin d'une copie rangée dans OneDrive (voir
+plus bas). Dans la liste, une telle copie se lit **Copie verrouillée**, avec
+son numéro de feuille. Ses mots sont vérifiés avant toute restauration, et la copie entière est
+contrôlée avant que quoi que ce soit soit remis en place. Si les mots ne conviennent pas, la page
+dit ce qu'elle peut : un mot qui n'est pas dans la liste, un mot qui manque, deux mots peut-être
+inversés, ou la feuille que cette copie demande.
+
 **Pour une copie rangée ailleurs :** dans le champ **Ou le chemin complet d'une autre copie (.zip),
-ou de son dossier**, tape ou colle son chemin, ou celui de son dossier, puis appuie sur **Entrée**
+même reçue ou téléchargée, ou de son dossier**, tape ou colle son chemin, ou celui de son dossier,
+puis appuie sur **Entrée**
 (dans l'Explorateur de fichiers, clic droit dessus puis **Copier en tant que chemin d'accès**). Le
 panneau cherche à cet endroit et coche dans la liste la copie nommée ou, pour un dossier, sa copie
 utilisable la plus récente, avec tes propres notes quand il y en a une. Appuie ensuite sur
@@ -104,10 +229,12 @@ de la copie. Ouvre ce ZIP et copie-les toi-même.
 **Si quelque chose ne va pas**, la page dit quoi faire :
 
 - la copie a été faite par un Datacron plus récent : elle est bonne. Lance le `Datacron-Setup.exe`
-  qui est à côté, ou installe la dernière version. Ne coche pas **Ouvrir Datacron Companion** à sa
-  dernière page : ouvre le panneau depuis le menu Démarrer, il garde ainsi les dossiers qu'il utilise
-  aujourd'hui ;
-- la copie est abîmée : choisis-en une autre ;
+  qui est à côté, ou installe la dernière version (une copie verrouillée n'a pas d'installeur à côté
+  d'elle). Ne coche pas **Ouvrir Datacron Companion** à sa dernière page : ouvre le panneau depuis le
+  menu Démarrer, il garde ainsi les dossiers qu'il utilise aujourd'hui ;
+- la copie est abîmée : choisis-en une autre. Pour une copie verrouillée,
+  [7-Zip et les 8 mots](#ouvrir-une-copie-verrouillée-sans-datacron) peuvent encore sortir la
+  plupart des notes ;
 - le dossier ne contient qu'un simple `Datacron-files.zip` : Datacron ne le remet pas en place.
   Extrais-le avec l'Explorateur de fichiers dans le nouveau dossier que sa ligne nomme, puis tape
   sur la page **Vaults & Index** les dossiers que la ligne donne ;
@@ -181,7 +308,8 @@ Un worktree lié restauré à un autre endroit pointe encore vers l'ancien. Lanc
 `git worktree repair <nouveau dossier du worktree>` dans le dépôt principal restauré pour le
 corriger.
 
-Les archives ne sont **pas chiffrées**. Elles contiennent tes notes et, par défaut, leurs versions
+Ces archives ne sont **pas chiffrées**, sauf la
+[copie verrouillée](#une-copie-verrouillée-pour-internet-ou-une-clé). Elles contiennent tes notes et, par défaut, leurs versions
 précédentes et l'historique de tes dépôts git, qui peuvent porter des secrets que tu as retirés
 depuis.
 
@@ -457,7 +585,7 @@ Datacron ne reconnaît que les dossiers **OneDrive**. Pour tout autre dossier sy
 client cloud, dossier redirigé), `configure` indique qu'il le traite comme un dossier ordinaire :
 ajoute `--synced`.
 
-Les archives ne sont pas chiffrées, et les personnes qui administrent le compte qui détient le
+Les archives d'une sauvegarde régulière ne sont pas chiffrées, et les personnes qui administrent le compte qui détient le
 dossier peuvent les lire. `configure` le dit une fois et demande une confirmation, ou accepte
 `--acknowledge-cleartext`. La commande affiche aussi le nombre de secrets possibles que le scan
 trouve dans les notes Markdown que l'archive prend. Seules les notes Markdown sont examinées, et les

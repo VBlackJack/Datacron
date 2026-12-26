@@ -24,7 +24,14 @@ from importlib import resources
 from typing import Final
 
 from datacron.backup.emergency import README_NAME
+from datacron.backup.locked_copy import NOTE_NAME
 from datacron.companion.theme import DARK_THEME_COLORS, LAYOUT_TOKENS
+from datacron.companion.ui_locked import (
+    LOCKED_CARD_HTML,
+    LOCKED_CSS,
+    LOCKED_JS,
+    LOCKED_SHEET_HTML,
+)
 from datacron.companion.wording import ACTOR_CLIENT_NAMES, ACTOR_WORD_KEYS
 from datacron.core.config import INBOX_DEFAULT_LIMIT, INBOX_MAX_LIMIT
 
@@ -34,6 +41,7 @@ _DEFAULT_HTML_LANG: Final[str] = "fr"
 _FAVICON_FILE: Final[str] = "favicon-32.png"
 _FAVICON_MIME_TYPE: Final[str] = "image/png"
 _BRAND_ICON_SLOT: Final[str] = "__brand_icon__"
+_LOCKED_CARD_SLOT: Final[str] = "__locked_card__"
 _RELEASES_URL: Final[str] = "https://github.com/VBlackJack/Datacron/releases/latest"
 # The help page of the backup, in the language of the panel.
 _BACKUP_HELP_URL: Final[str] = (
@@ -295,7 +303,7 @@ input:disabled, textarea:disabled, select:disabled {
 #emergency-missing { padding-left: 20px; }
 #emergency-now:empty, #emergency-stalled:empty, #emergency-error:empty { position: absolute; }
 #restore-card { overflow-wrap: anywhere; }
-#restore-view, #restore-form, #restore-facts, #restore-copy-rows {
+#restore-view, #restore-form, #restore-words, #restore-facts, #restore-copy-rows {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -303,7 +311,7 @@ input:disabled, textarea:disabled, select:disabled {
 #restore-copies { border: 0; padding: 0; min-width: 0; }
 #restore-copy-rows { align-items: flex-start; gap: 4px; }
 #restore-bar { width: 100%; }
-#restore-now:empty, #restore-error:empty { position: absolute; }
+#restore-now:empty, #restore-error:empty, #restore-words-error:empty { position: absolute; }
 #restore-title:focus-visible, #restore-now:focus-visible,
 #emergency-title:focus-visible, #emergency-now:focus-visible {
   outline: 2px solid var(--focus);
@@ -584,6 +592,7 @@ _HTML_BODY: Final[str] = """
           </div>
         </div>
       </div>
+      __locked_card__
       <div class="card" id="restore-card">
         <h2 data-i18n="restore.title"></h2>
         <p class="hint" data-i18n="restore.intro"></p>
@@ -614,12 +623,25 @@ _HTML_BODY: Final[str] = """
               <div id="restore-copy-rows"></div>
             </fieldset>
             <p class="hint" id="restore-slow" hidden></p>
+            <div id="restore-words" hidden>
+              <label for="inp-restore-words" id="restore-words-label"></label>
+              <input type="text" id="inp-restore-words"
+                aria-describedby="restore-words-error restore-words-hint"
+                spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"
+                writingsuggestions="false" />
+              <p id="restore-words-error" class="field-error" role="alert"></p>
+              <p class="hint" id="restore-words-hint" data-i18n="locked.type_hint"></p>
+              <div class="row">
+                <button type="button" class="btn btn-primary" id="btn-restore-unlock"
+                  data-always="1" data-i18n="restore.unlock"></button>
+              </div>
+            </div>
             <div>
               <label for="inp-restore-path" data-i18n="restore.path_label"></label>
               <input type="text" id="inp-restore-path" aria-describedby="restore-path-hint" />
               <p class="hint" id="restore-path-hint"></p>
             </div>
-            <div>
+            <div id="restore-target-box">
               <label for="inp-restore-target" data-i18n="restore.target_label"></label>
               <input type="text" id="inp-restore-target"
                 aria-describedby="restore-target-hint" />
@@ -6165,7 +6187,7 @@ const EMERGENCY_LOOKS = 20;
 const EMERGENCY_LOST_AFTER = 5;
 const EMERGENCY = {
   open: false, disks: null, measure: null, picked: null, job: null, asked: 0, error: "",
-  starting: false, stopping: false, following: false, lost: false, drawn: ""
+  starting: false, stopping: false, following: false, lost: false, busy: false, drawn: ""
 };
 const emergencyPause = () => new Promise((resolve) => setTimeout(resolve, EMERGENCY_POLL_MS));
 
@@ -6425,8 +6447,8 @@ function emergencyEndFacts(job) {
 }
 
 // What the running copy says: the step aloud, the numbers quietly.
-function emergencyProgress(job) {
-  const bar = document.getElementById("emergency-bar");
+function emergencyProgress(job, barId) {
+  const bar = document.getElementById(barId || "emergency-bar");
   if (job.total) {
     bar.setAttribute("max", job.total);
     bar.setAttribute("value", job.done);
@@ -6436,6 +6458,7 @@ function emergencyProgress(job) {
   if (job.stalled_seconds) {
     return emergencyText("emergency.stalled_for", { seconds: job.stalled_seconds });
   }
+  if (job.step === "finishing") return "";
   if (!job.total) {
     return job.files ? pluralText("emergency.files", job.files, {}) : "";
   }
@@ -6449,6 +6472,11 @@ function emergencyProgress(job) {
 }
 
 function renderEmergency() {
+  // The locked copy that was in the way has ended.
+  if (EMERGENCY.busy && !lockedRunning()) {
+    EMERGENCY.busy = false;
+    EMERGENCY.error = "";
+  }
   const job = EMERGENCY.job;
   const look = EMERGENCY.disks || {};
   const readOnly = Boolean(APP_STATE && APP_STATE.read_only) || look.blocked === "read_only";
@@ -6565,6 +6593,7 @@ async function lookForDisks(kept) {
   const asked = ++EMERGENCY.asked;
   EMERGENCY.disks = EMERGENCY.measure = null;
   EMERGENCY.error = kept || "";
+  EMERGENCY.busy = false;
   renderEmergency();
   let measuring = false;
   try {
@@ -6647,6 +6676,12 @@ async function followJob(view, options) {
     if (view.lost) break;
   }
   view.following = false;
+  // A job closed elsewhere: the cards that named it say so no longer.
+  if (!view.job) {
+    renderEmergency();
+    renderRestore();
+    renderLocked();
+  }
   if (view.job && view.job.status !== "running") await options.ended(inside);
 }
 
@@ -6669,6 +6704,7 @@ async function dropJob(view, path, adopt, render) {
 
 async function announceEmergencyEnd(inside) {
   renderRestore();
+  renderLocked();
   await announceEnd(EMERGENCY, inside, "emergency-now", emergencyOutcome);
 }
 
@@ -6694,6 +6730,14 @@ async function startEmergency() {
     } else if (["disk_left", "profile_damaged", "no_vault", "folders_missing"]
       .includes(err.code)) {
       await lookForDisks(panelError(err));
+    } else if (err.code === "locked_running") {
+      try {
+        EMERGENCY.error = await followRunningLocked(panelError(err));
+        EMERGENCY.busy = true;
+      } catch (lost) {
+        EMERGENCY.error = panelError(lost);
+      }
+      renderEmergency();
     } else {
       EMERGENCY.error = panelError(err);
       renderEmergency();
@@ -6736,6 +6780,7 @@ function forgetEmergency() {
   EMERGENCY.open = false;
   EMERGENCY.job = EMERGENCY.disks = EMERGENCY.measure = EMERGENCY.picked = null;
   EMERGENCY.error = "";
+  EMERGENCY.busy = false;
 }
 
 function dropEmergencyJob() {
@@ -6755,6 +6800,14 @@ function openEmergency() {
   EMERGENCY.open = true;
   lookForDisks();
   document.getElementById("emergency-title").focus();
+}
+
+// After a change of language. The panel names the disks: they are looked for again.
+function relabelEmergency() {
+  // Written in the former language.
+  EMERGENCY.error = "";
+  if (EMERGENCY.open && !EMERGENCY.job) lookForDisks();
+  else renderEmergency();
 }
 
 function wireEmergency() {
@@ -6794,8 +6847,16 @@ const RESTORE = {
   asked: 0, shown: null, named: false, held: null, release: null, wait: null, seen: false,
   job: null, used: null, skipWaiting: false, targetTouched: false, noTarget: false,
   error: "", starting: false, stopping: false, saving: false, following: false,
-  lost: false, busy: false, drawn: "", clicks: true
+  lost: false, busy: false, drawn: "", clicks: true,
+  // The locked copy opened with its words, the path its words were typed for.
+  opened: null, wordsFor: null, unlocking: false, unlockAsked: 0,
+  // What is said under the words field, and whether the words themselves are wrong.
+  wordsError: "", wordsBad: false
 };
+// The answers that say the words are not those of the copy.
+const RESTORE_WRONG_WORDS = [
+  "empty", "unknown", "missing", "extra", "order", "sheet", "refused"
+];
 const restorePause = () => new Promise((resolve) => setTimeout(resolve, RESTORE_POLL_MS));
 const RESTORE_STEPS = {
   preparing: "restore.step_preparing", checking: "restore.step_checking",
@@ -6811,7 +6872,8 @@ const RESTORE_KINDS = {
 };
 const RESTORE_REASONS = {
   gone: "restore.fail_gone", online: "restore.fail_online", foreign: "restore.fail_foreign",
-  target: "restore.fail_target", other: "restore.fail_other", aside: "restore.row_aside"
+  target: "restore.fail_target", other: "restore.fail_other", aside: "restore.row_aside",
+  words: "restore.fail_words", not_ours: "restore.unlock_not_ours"
 };
 
 // The panel is on this computer: its browser says which system it is.
@@ -6839,8 +6901,20 @@ function restoreStage() {
   return restoreWaiting() ? "waiting" : "choose";
 }
 
+// A locked copy counts: its words open it.
+function restoreOpenable(row) {
+  return row.state === "ok" || row.state === "locked";
+}
+
 function restoreUsable(path) {
-  return RESTORE.look.copies.some((row) => row.path === path && row.state === "ok");
+  return RESTORE.look.copies.some((row) => row.path === path && restoreOpenable(row));
+}
+
+// The locked copy checked, while its words have not opened it.
+function restoreLocked() {
+  const look = RESTORE.look;
+  return (look && look.copies.find((row) =>
+    row.path === RESTORE.checked && row.state === "locked")) || null;
 }
 
 // The row an answer of a look checks. A picked copy that left checks no other one.
@@ -6905,7 +6979,13 @@ function restoreRowWay(row) {
 
 function restoreRowText(row) {
   const words = { name: row.name, place: row.disk || row.folder,
-    date: row.created ? formatWhen(row.created) : "" };
+    date: row.created ? formatWhen(row.created) : "", sheet: row.sheet };
+  if (row.state === "locked" || (row.sheet && row.state !== "ok")) {
+    const locked = restoreText(words.date ? "restore.row_locked" : "restore.row_locked_undated",
+      words);
+    const failed = row.failed ? [i18nText("restore.row_failed")] : [];
+    return [locked].concat(failed, restoreRowWay(row)).join(" ");
+  }
   if (row.state === "aside") {
     return restoreText("restore.row_undated", words) + " " + i18nText("restore.row_aside");
   }
@@ -6974,7 +7054,9 @@ function restoreFailure(job) {
     now = restoreText(params.unreadable ? "restore.fail_unreadable" : "restore.fail_damaged",
       params);
     if (params.file) facts.push(restoreText("restore.damaged_file", params));
-    if (!params.explorer_opens) {
+    if (params.locked) {
+      facts.push(i18nText("restore.damaged_locked"));
+    } else if (!params.explorer_opens) {
       facts.push(i18nText("restore.damaged_program"));
     } else if (!params.unreadable) {
       facts.push(i18nText("restore.damaged_open"));
@@ -7044,7 +7126,7 @@ function restoreBar(job) {
 
 // The copy now checked, named where the person has not chosen it.
 function restoreNamed() {
-  const row = RESTORE.named &&
+  const row = RESTORE.named && !restoreLocked() &&
     RESTORE.look.copies.find((one) => one.path === RESTORE.checked);
   if (!row) return "";
   const copy = (row.created ? formatWhen(row.created) : row.name) + ", " +
@@ -7063,11 +7145,15 @@ function restoreChoosing() {
   if (typed !== RESTORE.answered) {
     return restoreText("restore.field_changed", { button: i18nText("restore.start") });
   }
+  if (RESTORE.unlocking) return i18nText("restore.step_preparing");
+  if (RESTORE.opened && RESTORE.opened.path === RESTORE.checked) {
+    return i18nText("restore.unlocked");
+  }
   const named = restoreNamed();
   if (named) return named;
   const count = look.copies.length;
   if (!count) return i18nText(look.looking ? "restore.slow" : "restore.none");
-  if (!look.copies.some((row) => row.state === "ok")) return i18nText("restore.none_usable");
+  if (!look.copies.some(restoreOpenable)) return i18nText("restore.none_usable");
   return RESTORE.checked ? pluralText("restore.found_chosen", count, {})
     : pluralText("restore.found", count, {});
 }
@@ -7087,7 +7173,7 @@ function renderRestoreForm(shown) {
   const had = radios().find((radio) => radio === document.activeElement);
   drawRadios(RESTORE, "restore-copy-rows", "restore-copy",
     copies.map((row) => ({ value: row.path, text: restoreRowText(row),
-      disabled: row.state !== "ok" })),
+      disabled: !restoreOpenable(row) })),
     RESTORE.checked, pickCopy);
   // A redraw takes the focus with it: it goes back to its row, else to the title.
   if (had) {
@@ -7115,6 +7201,8 @@ function pickCopy(path) {
   RESTORE.asked += 1;
   RESTORE.looking = null;
   RESTORE.named = false;
+  dropUnlock();
+  RESTORE.error = "";
   renderRestore();
 }
 
@@ -7138,13 +7226,20 @@ function renderRestoreHelp(result) {
 
 function renderRestore() {
   // The other copy or restore that was in the way has ended.
-  if (RESTORE.busy && !(EMERGENCY.job && EMERGENCY.job.status === "running")) {
+  if (RESTORE.busy && !(EMERGENCY.job && EMERGENCY.job.status === "running") &&
+      !lockedRunning()) {
     RESTORE.busy = false;
     RESTORE.error = "";
   }
   const job = RESTORE.job;
   const look = RESTORE.look || {};
   const stage = restoreStage();
+  // The words go with the card, and with a restore that is done or cancelled.
+  if (!RESTORE.open || stage === "used" ||
+      (job && (job.status === "done" || job.status === "stopped")) ||
+      (RESTORE.checked && RESTORE.wordsFor && RESTORE.checked !== RESTORE.wordsFor)) {
+    clearRestoreWords();
+  }
   const readOnly = Boolean(APP_STATE && APP_STATE.read_only) || look.blocked === "read_only";
   const shown = RESTORE.open &&
     (Boolean(job) || stage === "used" || !(APP_STATE && APP_STATE.read_only));
@@ -7194,6 +7289,8 @@ function renderRestore() {
     if (RESTORE.look && !look.copies.length && !look.looking && onWindows()) {
       facts = [i18nText("restore.none_locked")];
     }
+    const differs = restoreDateDiffers();
+    if (differs) facts.push(differs);
   }
   sayLine("restore-now", now);
   sayLine("restore-error", RESTORE.error ||
@@ -7207,9 +7304,19 @@ function renderRestore() {
   showIf("restore-detail", Boolean(detail));
   document.getElementById("restore-detail-text").textContent = detail;
   renderRestoreForm(choosing);
-  const start = document.getElementById("btn-restore-start");
-  start.hidden = !(choosing && RESTORE.look);
   const typed = restoreField("inp-restore-path");
+  // A locked copy is opened first: only then is its new folder asked for.
+  const locked = choosing && typed === RESTORE.answered ? restoreLocked() : null;
+  showIf("restore-words", Boolean(locked));
+  setLine("restore-words-label", locked
+    ? restoreText("restore.words_label", { sheet: locked.sheet }) : "");
+  sayLine("restore-words-error", locked ? RESTORE.wordsError : "");
+  const words = document.getElementById("inp-restore-words");
+  if (locked && RESTORE.wordsBad) words.setAttribute("aria-invalid", "true");
+  else words.removeAttribute("aria-invalid");
+  showIf("restore-target-box", !locked);
+  const start = document.getElementById("btn-restore-start");
+  start.hidden = !(choosing && RESTORE.look) || Boolean(locked);
   start.disabled = RESTORE.starting || (typed === RESTORE.answered ? !RESTORE.checked
     : typed === RESTORE.looking);
   const use = document.getElementById("btn-restore-use");
@@ -7257,6 +7364,7 @@ function holdRestore(event) {
 function applyLook(answer, typed, pressed) {
   answer.typed = typed;
   RESTORE.look = answer;
+  keepOpened();
   RESTORE.answered = typed;
   RESTORE.checked = restoreToCheck();
   const moved = Boolean(RESTORE.shown) && RESTORE.shown !== RESTORE.checked;
@@ -7281,6 +7389,7 @@ function lookForCopies(way) {
   RESTORE.looking = typed;
   RESTORE.error = "";
   RESTORE.busy = false;
+  dropUnlock();
   const done = (async () => {
     let answer = null;
     let error = "";
@@ -7305,13 +7414,18 @@ function lookForCopies(way) {
   return done;
 }
 
-// A look the person asks for leaves a failure behind: the list is shown again.
-function askForCopies(way) {
+// An ended restore that did not succeed gives way to what the person does next.
+function dropEndedRestore() {
   const job = RESTORE.job;
   if (job && (job.status === "failed" || job.status === "stopped")) {
     RESTORE.job = null;
     apiCall("/api/restore/close", "POST", {}, true).catch(() => {});
   }
+}
+
+// A look the person asks for leaves a failure behind: the list is shown again.
+function askForCopies(way) {
+  dropEndedRestore();
   return lookForCopies(way);
 }
 
@@ -7357,6 +7471,7 @@ function lookAfterFailure(fresh) {
 
 async function announceRestoreEnd(inside) {
   lookAfterFailure(true);
+  renderLocked();
   await announceEnd(RESTORE, inside, "restore-title", restoreOutcome);
 }
 
@@ -7396,10 +7511,14 @@ async function pressRestore() {
     if (had) line.focus();
     await done;
     if (had && document.activeElement === line && RESTORE.looking === null) {
-      (RESTORE.checked ? button : document.getElementById("restore-title")).focus();
+      const words = document.getElementById("inp-restore-words");
+      if (restoreLocked()) words.focus();
+      else (RESTORE.checked ? button : document.getElementById("restore-title")).focus();
     }
     return;
   }
+  // A locked copy starts only once opened.
+  if (restoreLocked()) return;
   const target = restoreField("inp-restore-target");
   if (!target) {
     RESTORE.noTarget = true;
@@ -7417,26 +7536,45 @@ async function startRestore(archive, target) {
   RESTORE.looking = null;
   RESTORE.named = false;
   RESTORE.error = "";
+  sayWords("", false);
   renderRestore();
+  const body = { archive: archive, target: target };
+  if (RESTORE.opened && RESTORE.opened.path === archive) {
+    body.words = document.getElementById("inp-restore-words").value;
+  }
   let job = null;
+  let back = "restore-title";
   try {
-    job = await apiCall("/api/restore/start", "POST",
-      { archive: archive, target: target }, true);
+    job = await apiCall("/api/restore/start", "POST", body, true);
   } catch (err) {
-    if (err.code === "job_running") await showRunningJob(panelError(err));
-    else RESTORE.error = panelError(err);
+    if (err.code === "job_running") {
+      await showRunningJob(panelError(err));
+    } else if (err.code === "locked_running") {
+      try {
+        RESTORE.error = await followRunningLocked(panelError(err));
+        RESTORE.busy = true;
+      } catch (lost) {
+        RESTORE.error = panelError(lost);
+      }
+    } else if (err.code === "words" && err.payload && err.payload.problem) {
+      closeOpened();
+      back = "inp-restore-words";
+      sayWords(wordsProblem(err.payload), true);
+    } else {
+      RESTORE.error = panelError(err);
+    }
   }
   RESTORE.starting = false;
   if (!job) {
     renderRestore();
     // The button lost the focus while it was disabled.
-    document.getElementById("restore-title").focus();
+    document.getElementById(restoreLocked() ? back : "restore-title").focus();
     return;
   }
   RESTORE.stopping = false;
   RESTORE.asked += 1;
   // The copies of before this restore are read again should it fail.
-  RESTORE.look = RESTORE.checked = null;
+  RESTORE.look = RESTORE.checked = RESTORE.opened = null;
   adoptRestoreJob(job);
   document.getElementById("restore-title").focus();
   // A very small copy can have ended before its first answer.
@@ -7457,6 +7595,120 @@ async function stopRestore() {
   }
   RESTORE.stopping = false;
   renderRestore();
+}
+
+function clearRestoreWords() {
+  dropUnlock();
+  // Without its words the copy is the locked row again, with its field.
+  closeOpened();
+  RESTORE.wordsFor = null;
+  document.getElementById("inp-restore-words").value = "";
+}
+
+// An unlock under way is not waited for: its answer is dropped.
+function dropUnlock() {
+  RESTORE.unlockAsked += 1;
+  RESTORE.unlocking = false;
+  sayWords("", false);
+}
+
+function sayWords(text, wrong) {
+  RESTORE.wordsError = text;
+  RESTORE.wordsBad = wrong;
+}
+
+// A list read again keeps the copy its words have opened.
+function keepOpened() {
+  const opened = RESTORE.opened;
+  if (!opened) return;
+  const rows = RESTORE.look.copies;
+  const index = rows.findIndex((row) => row.path === opened.path && row.state === "locked");
+  if (index < 0) RESTORE.opened = null;
+  else rows[index] = opened.row;
+}
+
+// The words no longer open it: the row is the locked one again.
+function closeOpened() {
+  const opened = RESTORE.opened;
+  RESTORE.opened = null;
+  if (!opened || !RESTORE.look) return;
+  const rows = RESTORE.look.copies;
+  const index = rows.findIndex((row) => row.path === opened.path);
+  if (index >= 0) rows[index] = opened.locked;
+}
+
+// The date of the list is that of the label, which is not protected by the lock.
+function restoreDateDiffers() {
+  const opened = RESTORE.opened;
+  if (!opened || opened.path !== RESTORE.checked) return "";
+  const listed = opened.locked.created;
+  const real = opened.row.created;
+  if (!listed || !real || Math.abs(new Date(real) - new Date(listed)) <= DAY_MS) return "";
+  return restoreText("restore.date_differs", { date: formatWhen(real) });
+}
+
+function unlockProblem(answer, row) {
+  if (answer.problem === "sheet") {
+    return restoreText("restore.unlock_sheet", { sheet: answer.sheet, typed: answer.typed });
+  }
+  if (answer.problem === "gone") return restoreText("restore.fail_gone", { path: row.path });
+  if (answer.problem === "online") return i18nText("restore.row_online");
+  if (answer.problem === "newer") {
+    return restoreText("restore.row_newer", { url: RELEASES_URL });
+  }
+  // A file the disk or another program refused says nothing of the copy itself.
+  if (answer.problem === "damaged" && answer.unreadable) {
+    return restoreText("restore.fail_unreadable", { path: row.path });
+  }
+  if (["refused", "damaged", "not_ours", "slow"].includes(answer.problem)) {
+    return i18nText("restore.unlock_" + answer.problem);
+  }
+  return wordsProblem(answer);
+}
+
+// The words are tried on the copy: it then says its real date and content.
+async function unlockCopy() {
+  const locked = restoreLocked();
+  if (!locked || RESTORE.unlocking) return;
+  const field = document.getElementById("inp-restore-words");
+  // The line is now that of the words, no longer that of an earlier failure.
+  dropEndedRestore();
+  const asked = ++RESTORE.unlockAsked;
+  RESTORE.unlocking = true;
+  RESTORE.wordsFor = locked.path;
+  RESTORE.error = "";
+  sayWords("", false);
+  renderRestore();
+  let answer = null;
+  let error = "";
+  let wrong = false;
+  try {
+    answer = await apiCall("/api/restore/unlock", "POST",
+      { archive: locked.path, words: field.value }, true);
+  } catch (err) {
+    wrong = Boolean(err.code === "words" && err.payload && err.payload.problem);
+    error = wrong ? wordsProblem(err.payload) : panelError(err);
+  }
+  while (RESTORE.held) await RESTORE.held;
+  if (asked !== RESTORE.unlockAsked || !RESTORE.look) return;
+  RESTORE.unlocking = false;
+  if (!answer || !answer.ok) {
+    sayWords(answer ? unlockProblem(answer, locked) : error,
+      answer ? RESTORE_WRONG_WORDS.includes(answer.problem) : wrong);
+    renderRestore();
+    field.focus();
+    return;
+  }
+  const rows = RESTORE.look.copies;
+  const index = rows.findIndex((row) => row.path === locked.path);
+  RESTORE.opened = { path: locked.path, row: answer.row, locked: rows[index] };
+  rows[index] = answer.row;
+  if (answer.row.state !== "ok") {
+    RESTORE.checked = null;
+    RESTORE.error = restoreRowText(answer.row);
+  }
+  renderRestore();
+  document.getElementById("restore-now").focus();
 }
 
 // The save of the folders, then the update the panel already runs after it.
@@ -7504,6 +7756,7 @@ function forgetRestore() {
   RESTORE.job = RESTORE.look = RESTORE.used = RESTORE.looking = null;
   RESTORE.checked = RESTORE.pick = RESTORE.answered = RESTORE.shown = null;
   RESTORE.error = "";
+  clearRestoreWords();
   document.getElementById("inp-restore-path").value = "";
   document.getElementById("inp-restore-target").value = "";
 }
@@ -7550,6 +7803,20 @@ function wireRestore() {
   document.getElementById("btn-restore-start")
     .addEventListener("mousedown", (event) => event.preventDefault());
   on("btn-restore-use", useRestored);
+  on("btn-restore-unlock", unlockCopy);
+  const words = document.getElementById("inp-restore-words");
+  words.addEventListener("input", () => {
+    dropUnlock();
+    closeOpened();
+    RESTORE.error = "";
+    RESTORE.wordsFor = RESTORE.checked;
+    renderRestore();
+  });
+  words.addEventListener("keydown", (event) => {
+    if (!event || event.key !== "Enter" || event.repeat || event.isComposing) return;
+    event.preventDefault();
+    unlockCopy();
+  });
   on("btn-restore-stop", stopRestore);
   on("btn-restore-close", closeRestore);
   on("btn-restore-mcp", () => activateTab("mcp", true));
@@ -7568,10 +7835,15 @@ function wireRestore() {
     RESTORE.named = false;
     renderRestore();
   });
-  path.addEventListener("keydown", (event) => {
+  path.addEventListener("keydown", async (event) => {
     if (!event || event.key !== "Enter" || event.repeat || event.isComposing) return;
     event.preventDefault();
-    askForCopies("enter");
+    await askForCopies("enter");
+    // A locked copy found asks for its words above the field: the focus goes there.
+    if (document.activeElement === path && RESTORE.looking === null &&
+        restoreField("inp-restore-path") === RESTORE.answered && restoreLocked()) {
+      words.focus();
+    }
   });
   const target = document.getElementById("inp-restore-target");
   target.addEventListener("input", () => {
@@ -7672,6 +7944,9 @@ function renderState(state) {
   const copying = (state.emergency || {}).job;
   if (copying && !EMERGENCY.following) adoptEmergencyJob(copying);
   else renderEmergency();
+  const locking = (state.locked || {}).job;
+  if (locking && !LOCKED.following) adoptLockedJob(locking);
+  else renderLocked();
   const restoring = (state.restore || {}).job;
   if (restoring && !RESTORE.following && !RESTORE.saving && !RESTORE.used) {
     adoptRestoreJob(restoring);
@@ -7762,6 +8037,11 @@ function renderState(state) {
     if (!EMERGENCY.job) {
       forgetEmergency();
       renderEmergency();
+    }
+    LOCKED.made = null;
+    if (!LOCKED.job) {
+      forgetLocked();
+      renderLocked();
     }
     REPAIRED.clear();
   }
@@ -8159,6 +8439,14 @@ async function savePreferences(preferences) {
   return res;
 }
 
+// The reason of a failure is a sentence of the panel: it is taken again for the same copy.
+// A running job, and one that the panel no longer has, stay as they are.
+function retellFailure(view, fresh) {
+  const job = view.job;
+  if (!job || job.status !== "failed" || !fresh || fresh.status !== "failed") return;
+  if (fresh.reason === job.reason && fresh.folder === job.folder) job.message = fresh.message;
+}
+
 // The card mixes catalog sentences with ones the server wrote: it is asked for them again.
 // "language" draws the open block again too. The end of a check does not: it would take
 // the focus from a proposal and untick the yes of a review that has not changed.
@@ -8168,6 +8456,11 @@ async function redrawBackup(language) {
   try {
     const read = await apiCall("/api/state");
     shown.backup = read.backup;
+    // The reason of an ended copy was written in the former language.
+    if (language) {
+      retellFailure(EMERGENCY, (read.emergency || {}).job);
+      retellFailure(LOCKED, (read.locked || {}).job);
+    }
     // The same answer can say that the index is damaged: the page must not deny it.
     const stats = (read.readiness || {}).index_stats || {};
     if (stats.problem) {
@@ -8250,6 +8543,8 @@ async function applyLanguage(res, lang) {
     await redrawBackup(true);
     renderRestoreWay();
     renderRestore();
+    relabelEmergency();
+    relabelLocked();
     populateAllChoiceSelects(APP_STATE, true);
     applyDurabilityLocks(serverGates());
     if (MCP_SETUP_CACHE) renderMcpSetup(MCP_SETUP_CACHE);
@@ -9089,6 +9384,7 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   wireBackupChoice();
   wireEmergency();
+  wireLocked();
   wireRestore();
   const listBtn = document.getElementById("btn-backup-list");
   listBtn.addEventListener("click", () => {
@@ -9415,9 +9711,10 @@ def render_companion_html(
     the markup and handed to the script, so the page is readable even when the state
     request fails. ``nonce`` is the per-response script nonce the CSP header allows.
     """
-    css = _render_css()
+    css = _render_css() + LOCKED_CSS
     bundle: Mapping[str, Mapping[str, str]] = i18n or {}
-    body = _fill_fallback_labels(_HTML_BODY, bundle) if bundle else _HTML_BODY
+    markup = _HTML_BODY.replace(_LOCKED_CARD_SLOT, LOCKED_CARD_HTML) + LOCKED_SHEET_HTML
+    body = _fill_fallback_labels(markup, bundle) if bundle else markup
     body = body.replace(_BRAND_ICON_SLOT, _brand_image())
     nonce_attr = f' nonce="{html.escape(nonce)}"' if nonce else ""
     return (
@@ -9438,11 +9735,12 @@ def render_companion_html(
         f"const BACKUP_HELP_URL = {_script_json(_BACKUP_HELP_URL)};\n"
         f"const RELEASES_URL = {_script_json(_RELEASES_URL)};\n"
         f"const EMERGENCY_TEXT_NAME = {_script_json(README_NAME)};\n"
+        f"const LOCKED_TEXT_NAME = {_script_json(NOTE_NAME)};\n"
         f"const INBOX_MARK_MAX = {INBOX_MAX_LIMIT};\n"
         f"const INBOX_PAGE_SIZE = {INBOX_DEFAULT_LIMIT};\n"
         f"const ACTOR_CLIENT_NAMES = {json.dumps(ACTOR_CLIENT_NAMES)};\n"
         f"const ACTOR_WORD_KEYS = {json.dumps(ACTOR_WORD_KEYS)};\n"
-        f"{_JS_APP}</script>\n"
+        f"{_JS_APP}{LOCKED_JS}</script>\n"
         "</body>\n"
         "</html>\n"
     )
