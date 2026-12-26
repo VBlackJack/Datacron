@@ -272,6 +272,9 @@ mots sont tirés par Datacron, pas choisis.
 
 Le format s'ouvre sans Datacron. Il a été essayé ici avec la ligne de commande de 7-Zip et le `tar`
 de Windows, sur de petits fichiers ; la fenêtre de 7-Zip, Keka et PeaZip n'ont pas été essayés.
+Ce qui en sort est lisible et se pose à côté de la copie : ouverte dans un dossier synchronisé ou sur
+une clé, elle y laisse les notes lisibles, et un fichier supprimé d'un compte en ligne peut rester
+dans sa corbeille.
 
 ## Sortie du hash de contenu
 

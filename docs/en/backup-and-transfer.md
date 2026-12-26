@@ -104,15 +104,24 @@ reminder to back up does not count them.
 
 On Windows, a double click is not enough: File Explorer cannot open this file.
 
-1. Download the copy to the computer, if it is on the internet.
+1. Put the copy in the **Downloads** folder of the computer, unless it is already there: download it
+   if it is on the internet, otherwise copy and paste it (dragging it could move it). Do not open it
+   in OneDrive, Google Drive, Proton Drive or on a USB stick: what comes out lands beside it and can
+   be read without the 8 words. If your Downloads folder is itself sent to the internet, use another
+   folder of the computer.
 2. Install [7-Zip](https://www.7-zip.org).
-3. Right-click the copy (on Windows 11, then **Show more options**), choose **7-Zip**, then
-   **Extract Here**.
+3. In Downloads, right-click the copy (on Windows 11, then **Show more options**), choose **7-Zip**,
+   then **Extract Here**.
 4. Type the 8 words: in small letters, without accents, with one space between two words.
-5. A second `.zip` file comes out. Open it: it asks for no password.
+5. A second `.zip` file comes out, with `notes` in its name. Open it: it asks for no password.
+
+**To check the words without taking anything out:** right-click the copy as in step 3, choose
+**7-Zip**, then **Test archive**, and type the 8 words. Nothing is written, so the copy can stay
+where it is. If the words are right, 7-Zip says **There are no errors**.
 
 If you cannot install 7-Zip, Windows has a tool of its own, `tar`, which is used by typing a line.
-Open the folder of the copy, right-click an empty space and choose **Open in Terminal** (Windows 11).
+Open the **Downloads** folder, where you put the copy, right-click an empty space and choose
+**Open in Terminal** (Windows 11).
 Type this line, with the name of your file in place of `copy.zip` and your words in place of
 `the 8 words`, keeping the quotation marks, then press **Enter**:
 
@@ -137,13 +146,23 @@ in the 7-Zip window, Keka and PeaZip have not been tried with a locked copy.
   the notes can still be in it.
 - If the second `.zip` comes out without the words being asked for, stop: this is not your copy.
 - Never type the words in the window that opens when you download the copy.
-- On someone else's computer, delete the files you took out when you have finished.
+- Keep the original copy. On someone else's computer, when you have finished, delete the copy you put
+  there and everything that came out of it, in the Recycle Bin too.
+- **If you have already opened a copy in OneDrive, in another folder sent to the internet or on a
+  stick**, delete `your-notes-open-next.zip` (or `vos-notes-ouvrir-ensuite.zip`) from it, with what
+  you took out, then delete them from the Recycle Bin of the computer and from the recycle bin of the
+  website too. On a work or school OneDrive, your organisation may still be able to get them back.
+- The text beside the copy and the sheet of version 2026.1226.00 did not say where to open the copy.
+  Datacron replaces that text when it makes a new copy in the same folder, unless you changed it or it
+  is kept online only (a cloud beside its name): then delete it first, and the next copy brings the
+  new one. On a sheet already printed, add by hand: "open the copy in Downloads".
 
 **Technical facts.** A ZIP with one entry, locked with WinZip AES-256 (AE-2). The words come from a
 list of 2,048, in French or in English, and hold 80 random bits, which is below 128 bits: see
 [the security boundary](security-boundary.md#locked-copy). On a FAT32 disk, a copy over 4 GB is
 refused. Making a copy needs free room on this computer, about twice the size of what is copied,
-three times when the copy stays on the same disk. The git repositories of the folders go into the
+three times when the copy stays on the same disk. Opening one without Datacron needs room for twice
+the size of the copy, and for the notes you take out. The git repositories of the folders go into the
 copy with their history. The commands `datacron import` and `datacron backup verify` do not open a
 locked copy.
 

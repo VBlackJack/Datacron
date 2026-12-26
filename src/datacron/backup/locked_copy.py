@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 from contextlib import suppress
@@ -40,6 +41,7 @@ from datacron.backup import emergency as copying
 from datacron.backup.archive import (
     Manifest,
     Watch,
+    cloud_only,
     read_manifest,
     remove_partial_copies,
 )
@@ -52,10 +54,12 @@ from datacron.backup.settings import backup_config_path, profile_key
 from datacron.backup.words import sheet_number
 from datacron.core.config import Settings
 from datacron.core.durability import (
+    atomic_durable_write,
     durable_flush_directory,
     replace_with_windows_retry,
     with_windows_retry,
 )
+from datacron.core.hashing import sha256_bytes
 from datacron.core.logger import get_logger
 from datacron.core.paths import (
     extended_length_path,
@@ -86,6 +90,13 @@ _NOTE_KEYS: Final[tuple[str, ...]] = (
 )
 _NOTE_LANGUAGES: Final[tuple[str, ...]] = ("fr", "en")
 _NOTE_SEPARATOR: Final[str] = "=" * 70
+# SHA-256 of each text an earlier version published, which is replaced when found as it was:
+# 2026.1226.00. A published text that changes again adds its digest here.
+_OLD_NOTE_DIGESTS: Final[frozenset[str]] = frozenset(
+    {"6fd72df32abe516d31e1eb0cc62344ca88aa8bb9e70dbc1b3832dbb4da3d3188"}
+)
+# Well above any text written here: a larger file is not one of them, and is not read.
+_NOTE_READ_BYTES: Final[int] = 64 * 1024
 _LAST_FILENAME: Final[str] = "locked-copies.json"
 # Above what the lock adds around the archive: the headers, the salt and the code.
 _WRAPPER_BYTES: Final[int] = 1024
@@ -565,15 +576,34 @@ def _note() -> bytes:
     return "\r\n".join(text.split("\n")).encode("utf-8-sig")
 
 
+def _is_old_note(path: Path) -> bool:
+    """Whether ``path`` is a plain file holding, byte for byte, an earlier published text."""
+    status = os.lstat(path)
+    if not stat.S_ISREG(status.st_mode) or cloud_only(status):
+        return False
+    if status.st_size > _NOTE_READ_BYTES:
+        return False
+    with path.open("rb") as stream:
+        held = stream.read(_NOTE_READ_BYTES)
+    return sha256_bytes(held) in _OLD_NOTE_DIGESTS
+
+
 def _leave_note(folder: Path) -> bool:
-    """Leave the text once per folder; say whether one is there."""
+    """Leave the text once per folder, or bring an untouched old one up to date.
+
+    Say whether a text is there, whichever it is.
+    """
+    there = os.path.lexists(openable_path(folder / NOTE_NAME))
     try:
-        if not os.path.lexists(openable_path(folder / NOTE_NAME)):
+        if not there:
             copying._write_text(extended_length_path(folder), _note(), NOTE_NAME)
             durable_flush_directory(openable_path(folder))
+        elif _is_old_note(openable_path(folder / NOTE_NAME)):
+            # Written beside, then renamed over: the old text stays until the new one is whole.
+            atomic_durable_write(extended_length_path(folder) / NOTE_NAME, _note())
     except OSError as exc:
         _LOGGER.warning("The text could not be written: %s", strip_prefix_from_error(exc))
-        return False
+        return there
     return True
 
 

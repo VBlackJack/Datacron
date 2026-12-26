@@ -379,6 +379,33 @@ def test_a_damaged_copy_of_ours_is_listed_with_its_sheet_and_not_chosen(
     assert looked["chosen"] is None
 
 
+@pytest.mark.parametrize("typed", [False, True])
+def test_a_changed_copy_is_told_apart_and_refused_as_not_ours(
+    panel: Path, made: tuple[Path, str], target: Path, typed: bool
+) -> None:
+    copy, words = made
+    copy.write_bytes(copy.read_bytes() + b"added")
+
+    row = _row(panel, copy)
+    job = _restore(panel, copy, target, words if typed else None)
+
+    assert (row["state"], row["not_ours"]) == ("damaged", True)
+    assert (job["status"], job["reason"]) == ("failed", "not_ours"), job
+    assert job["params"] == {"path": str(copy)}
+    assert not panel_restore._DAMAGED_COPIES
+    assert not target.exists()
+
+
+def test_a_cut_copy_is_damaged_and_still_ours(panel: Path, made: tuple[Path, str]) -> None:
+    copy, _words = made
+    copy.write_bytes(copy.read_bytes()[:-40])
+
+    row = _row(panel, copy)
+
+    assert row["state"] == "damaged"
+    assert "not_ours" not in row
+
+
 # Unlock
 
 

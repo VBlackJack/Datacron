@@ -2194,14 +2194,15 @@
       "sheet_with_title": "Avec Datacron",
       "sheet_with": "Si la copie est sur internet, téléchargez-la d'abord sur l'ordinateur. Ouvrez Datacron Companion, page \"Accueil\", appuyez sur \"Retrouver mes notes depuis une copie\", choisissez la copie, tapez les 8 mots, appuyez sur \"Ouvrir avec les 8 mots\", puis sur \"Remettre mes notes en place\", et enfin sur \"Utiliser ces notes\".",
       "sheet_without_title": "Sans Datacron",
-      "sheet_windows": "Sous Windows : installez 7-Zip (www.7-zip.org). Faites un clic droit sur la copie (sous Windows 11, puis \"Afficher plus d'options\"), choisissez 7-Zip, puis \"Extraire Ici\", et tapez les 8 mots. Un double clic ne suffit pas : Windows ne sait pas ouvrir cette copie.",
+      "sheet_copy_first": "Mettez d'abord la copie dans le dossier Téléchargements, en la téléchargeant ou par un copier-coller. Ne l'ouvrez pas dans OneDrive, Google Drive, Proton Drive ni sur une clé USB : ce qui en sort se lit sans les 8 mots.",
+      "sheet_windows": "Sous Windows : installez 7-Zip (www.7-zip.org). Dans Téléchargements, faites un clic droit sur la copie (sous Windows 11, puis \"Afficher plus d'options\"), choisissez 7-Zip, puis \"Extraire Ici\", et tapez les 8 mots. Un double clic ne suffit pas : Windows ne sait pas ouvrir cette copie.",
       "sheet_other_systems": "Sur Mac ou Linux, un programme qui ouvre les fichiers ZIP protégés par mot de passe (AES-256), par exemple Keka ou PeaZip.",
       "sheet_exact": "Le mot de passe, ce sont les 8 mots : en minuscules, sans accents, avec un seul espace entre deux mots.",
-      "sheet_second_zip": "Un second fichier .zip sort : ouvrez-le, sans mot de passe.",
+      "sheet_second_zip": "Un second fichier .zip sort, avec \"notes\" dans son nom : ouvrez-le, sans mot de passe.",
       "sheet_no_prompt": "Si le second fichier .zip sort sans que les 8 mots aient été demandés, arrêtez : ce n'est pas votre copie.",
-      "sheet_wrong": "Si le programme dit \"Mauvais mot de passe\" ou \"Donnée erronée\", la copie n'est pas forcément abîmée. Relisez les mots, supprimez le fichier .zip qui vient de sortir (pas la copie), puis recommencez. Si cela échoue encore, prenez une autre copie.",
+      "sheet_wrong": "Si le programme dit \"Mauvais mot de passe\" ou \"Donnée erronée\", la copie n'est pas forcément abîmée. Relisez les mots, supprimez le fichier .zip qui vient de sortir (\"notes\" dans son nom), pas la copie, puis recommencez. Si cela échoue encore, prenez une autre copie.",
       "sheet_only_there": "Tapez ces mots seulement dans 7-Zip, Keka ou PeaZip, ou dans la page Datacron de votre ordinateur. Jamais dans la fenêtre qui s'ouvre quand vous téléchargez la copie.",
-      "sheet_elsewhere": "Sur l'ordinateur de quelqu'un d'autre, supprimez ensuite ce que vous avez sorti."
+      "sheet_elsewhere": "Gardez la copie d'origine. Sur l'ordinateur de quelqu'un d'autre, supprimez ensuite la copie que vous y avez mise et tout ce qui en est sorti, même dans la corbeille."
     },
     "restore": {
       "more_renamed_one": "et {count} autre",
@@ -2334,9 +2335,9 @@
       "unlock_sheet": "Ces mots sont ceux de la feuille {typed}. Cette copie s'ouvre avec la feuille {sheet}.",
       "unlock_refused": "Ces mots portent le bon numéro, mais ils n'ouvrent pas cette copie. Essayez une autre copie.",
       "unlock_not_ours": "Ce fichier n'est pas une copie verrouillée de Datacron, ou quelqu'un l'a changé. Ne l'ouvrez pas. Prenez une autre copie.",
-      "unlock_damaged": "Cette copie est abîmée. Essayez une autre copie. Sinon, 7-Zip peut sortir la plupart des notes.",
+      "unlock_damaged": "Cette copie est abîmée. Essayez une autre copie. Si vous n'en avez pas, faites un copier-coller de la copie abîmée dans Téléchargements, sauf si elle y est déjà : là, 7-Zip peut sortir la plupart des notes.",
       "unlock_slow": "La copie n'a pas encore répondu. Attendez un instant, puis appuyez de nouveau sur \"Ouvrir avec les 8 mots\".",
-      "damaged_locked": "Ses autres fichiers sont peut-être toujours là : ouvrez-la avec 7-Zip et les 8 mots, il peut en sortir la plupart.",
+      "damaged_locked": "Des notes sont peut-être encore lisibles dans la copie abîmée. Si elle n'est pas déjà dans Téléchargements, faites-en un copier-coller à cet endroit. Ouvrez-la ensuite dans Téléchargements avec 7-Zip et les 8 mots : 7-Zip peut sortir la plupart des notes.",
       "fail_words": "Vérifiez les 8 mots, puis recommencez. Ils n'ouvrent pas cette copie, elle n'a donc pas été remise en place : {path}"
     },
     "errors": {
@@ -2827,8 +2828,8 @@
       "note_title": "COPIE VERROUILLÉE DATACRON",
       "note_intro": "Le fichier .zip à côté de ce texte contient des notes verrouillées. Il faut 8 mots pour l'ouvrir. Ils sont d'ordinaire imprimés ou écrits sur une feuille : son numéro est à la fin du nom du fichier. Sans ces mots, personne ne peut l'ouvrir.",
       "note_with": "AVEC DATACRON\nSi la copie est sur internet, téléchargez-la d'abord sur l'ordinateur. Ouvrez Datacron Companion, page \"Accueil\", appuyez sur \"Retrouver mes notes depuis une copie\", choisissez la copie, puis tapez les 8 mots.",
-      "note_without": "SANS DATACRON\nSous Windows : installez 7-Zip (www.7-zip.org). Faites un clic droit sur la copie (sous Windows 11, puis \"Afficher plus d'options\"), choisissez 7-Zip, puis \"Extraire Ici\", et tapez les 8 mots. Un double clic ne suffit pas : Windows ne sait pas ouvrir cette copie.\nSur Mac ou Linux, avec un programme qui ouvre les fichiers ZIP protégés par mot de passe (AES-256), par exemple Keka ou PeaZip.\nLe mot de passe, ce sont les 8 mots : en minuscules, sans accents, avec un seul espace entre deux mots.\nUn second fichier .zip sort : ouvrez-le, sans mot de passe.",
-      "note_wrong": "Si le programme dit \"Mauvais mot de passe\" ou \"Donnée erronée\", la copie n'est pas forcément abîmée. Relisez les mots, supprimez le fichier .zip qui vient de sortir (pas la copie), puis recommencez. Si cela échoue encore, prenez une autre copie.",
+      "note_without": "SANS DATACRON\nMettez d'abord la copie dans le dossier Téléchargements, en la téléchargeant ou par un copier-coller. Ne l'ouvrez pas dans OneDrive, Google Drive, Proton Drive ni sur une clé USB : ce qui en sort se lit sans les 8 mots.\nSous Windows : installez 7-Zip (www.7-zip.org). Dans Téléchargements, faites un clic droit sur la copie (sous Windows 11, puis \"Afficher plus d'options\"), choisissez 7-Zip, puis \"Extraire Ici\", et tapez les 8 mots. Un double clic ne suffit pas : Windows ne sait pas ouvrir cette copie.\nSur Mac ou Linux, avec un programme qui ouvre les fichiers ZIP protégés par mot de passe (AES-256), par exemple Keka ou PeaZip.\nLe mot de passe, ce sont les 8 mots : en minuscules, sans accents, avec un seul espace entre deux mots.\nUn second fichier .zip sort, avec \"notes\" dans son nom : ouvrez-le, sans mot de passe.\nGardez la copie d'origine. Sur l'ordinateur de quelqu'un d'autre, supprimez ensuite la copie que vous y avez mise et tout ce qui en est sorti, même dans la corbeille.",
+      "note_wrong": "Si le programme dit \"Mauvais mot de passe\" ou \"Donnée erronée\", la copie n'est pas forcément abîmée. Relisez les mots, supprimez le fichier .zip qui vient de sortir (\"notes\" dans son nom), pas la copie, puis recommencez. Si cela échoue encore, prenez une autre copie.",
       "note_newer": "Si Datacron dit que la copie est abîmée ou inconnue, installez d'abord sa dernière version."
     },
     "shortened_list": {

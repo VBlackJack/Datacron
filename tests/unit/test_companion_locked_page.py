@@ -519,7 +519,13 @@ out.started = sent("/api/locked/start").length;
         where = _fill(spoken["sheet_where"], place="OneDrive")
         assert where in page["text"]
         assert "C:/OneDrive/Datacron Locked Copies" in page["text"]
-        for key in ("sheet_risk", "sheet_windows", "sheet_no_prompt", "sheet_elsewhere"):
+        for key in (
+            "sheet_risk",
+            "sheet_copy_first",
+            "sheet_windows",
+            "sheet_no_prompt",
+            "sheet_elsewhere",
+        ):
             assert spoken[key] in page["text"]
     assert out["marked"] is True
     assert out["printed"] == 1
@@ -576,7 +582,14 @@ out.sheet = said("locked-sheet");
 
     words = _words("en")
     assert words["sheet_where_blank"] in out["sheet"]
-    assert "Downloads" not in out["sheet"]
+    # The path of the place is nowhere, in either language of the paper.
+    assert "C:/Users/a/Downloads" not in out["sheet"]
+    # Only the instructions name the Downloads folder, where the copy is to be opened.
+    rest = out["sheet"]
+    for key in ("sheet_copy_first", "sheet_windows"):
+        assert words[key] in rest
+        rest = rest.replace(words[key], "")
+    assert "Downloads" not in rest
 
 
 _PROBLEMS: tuple[tuple[str, dict[str, Any], str, dict[str, Any]], ...] = (

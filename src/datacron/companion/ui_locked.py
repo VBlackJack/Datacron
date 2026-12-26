@@ -174,8 +174,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const LOCKED_SHEET_KEYS = [
   "sheet_number", "sheet_date", "sheet_words_title", "sheet_one_line", "sheet_where",
   "sheet_where_blank", "sheet_risk", "sheet_second", "sheet_call", "sheet_with_title",
-  "sheet_with", "sheet_without_title", "sheet_windows", "sheet_other_systems", "sheet_exact",
-  "sheet_second_zip", "sheet_no_prompt", "sheet_wrong", "sheet_only_there", "sheet_elsewhere"
+  "sheet_with", "sheet_without_title", "sheet_copy_first", "sheet_windows", "sheet_other_systems",
+  "sheet_exact", "sheet_second_zip", "sheet_no_prompt", "sheet_wrong", "sheet_only_there",
+  "sheet_elsewhere"
 ];
 const LOCKED_STEPS = {
   preparing: "emergency.step_preparing", packing: "emergency.step_packing",

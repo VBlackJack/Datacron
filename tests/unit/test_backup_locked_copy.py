@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,7 @@ from .emergency_disks import windows_error
 
 _CREATED = datetime(2026, 12, 25, 15, 6).astimezone()
 _INNER = "your-notes-open-next.zip"
+_PUBLISHED_NOTE = Path(__file__).parents[1] / "fixtures" / "locked" / "note-2026.1226.00.txt"
 
 
 @pytest.fixture(autouse=True)
@@ -270,6 +272,137 @@ def test_the_text_is_in_both_languages_without_words_or_path(
     assert text.index("SANS DATACRON") < text.index("WITHOUT DATACRON")
     assert str(place) not in text
     assert phrase.text not in text
+
+
+def _published() -> bytes:
+    """The bytes version 2026.1226.00 wrote; the fixture is kept with plain line ends."""
+    text = _PUBLISHED_NOTE.read_text(encoding="utf-8")
+    return text.replace("\n", "\r\n").encode("utf-8-sig")
+
+
+def test_the_published_text_is_known_by_its_digest() -> None:
+    digest = hashlib.sha256(_published()).hexdigest()
+
+    assert digest in locked_copy._OLD_NOTE_DIGESTS
+    assert len(_published()) < locked_copy._NOTE_READ_BYTES
+    assert locked_copy._note() != _published()
+
+
+def test_a_published_text_left_untouched_is_brought_up_to_date(
+    vaults: Vaults, place: Path, phrase: Phrase
+) -> None:
+    note = place / locked_copy.NOTE_NAME
+    note.write_bytes(_published())
+
+    result = _make(vaults, place, phrase)
+
+    assert note.read_bytes() == locked_copy._note()
+    assert result.text is True
+    assert _names(place) == sorted([result.path.name, locked_copy.NOTE_NAME])
+
+
+def test_a_replacement_that_fails_keeps_the_old_text(
+    vaults: Vaults, place: Path, phrase: Phrase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note = place / locked_copy.NOTE_NAME
+    note.write_bytes(_published())
+    real = os.replace
+    refused: list[str] = []
+
+    def replace(source: Any, target: Any) -> None:
+        if Path(target).name == locked_copy.NOTE_NAME:
+            refused.append(str(target))
+            raise OSError(errno.ENOSPC, "no room")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    result = _make(vaults, place, phrase)
+
+    assert refused
+    assert note.read_bytes() == _published()
+    assert result.text is True
+    assert _names(place) == sorted([result.path.name, locked_copy.NOTE_NAME])
+
+
+def test_a_text_too_large_is_left_alone_and_not_read(
+    vaults: Vaults, place: Path, phrase: Phrase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note = place / locked_copy.NOTE_NAME
+    note.write_bytes(_published())
+    monkeypatch.setattr(locked_copy, "_NOTE_READ_BYTES", len(_published()) - 1)
+    opening = Path.open
+    opened: list[str] = []
+
+    def followed(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.name == locked_copy.NOTE_NAME:
+            opened.append(path.name)
+        return opening(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", followed)
+        result = _make(vaults, place, phrase)
+
+    assert opened == []
+    assert note.read_bytes() == _published()
+    assert result.text is True
+
+
+def test_a_text_kept_online_only_is_not_opened(
+    place: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note = place / locked_copy.NOTE_NAME
+    note.write_bytes(_published())
+    monkeypatch.setattr(locked_copy, "cloud_only", lambda _status: True)
+
+    assert locked_copy._leave_note(place) is True
+    assert note.read_bytes() == _published()
+
+
+def test_a_folder_under_the_name_of_the_text_is_left_alone(place: Path) -> None:
+    (place / locked_copy.NOTE_NAME).mkdir()
+
+    assert locked_copy._leave_note(place) is True
+    assert (place / locked_copy.NOTE_NAME).is_dir()
+
+
+def test_a_link_under_the_name_of_the_text_is_left_alone(
+    place: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note = place / locked_copy.NOTE_NAME
+    note.write_bytes(_published())
+    # Making a real link needs a right Windows rarely gives: the look reports one.
+    look = os.lstat
+
+    def linked(path: Any, *args: Any, **kwargs: Any) -> Any:
+        status = look(path, *args, **kwargs)
+        if Path(path).name != locked_copy.NOTE_NAME:
+            return status
+        return SimpleNamespace(st_mode=stat.S_IFLNK, st_size=status.st_size)
+
+    monkeypatch.setattr(os, "lstat", linked)
+
+    assert locked_copy._leave_note(place) is True
+    assert note.read_bytes() == _published()
+
+
+def test_a_text_that_cannot_be_read_is_left_alone(
+    place: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note = place / locked_copy.NOTE_NAME
+    note.write_bytes(_published())
+    opening = Path.open
+
+    def refuse(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.name == locked_copy.NOTE_NAME:
+            raise PermissionError(errno.EACCES, "held")
+        return opening(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", refuse)
+        assert locked_copy._leave_note(place) is True
+
+    assert note.read_bytes() == _published()
 
 
 def test_a_text_that_cannot_be_written_is_not_a_failed_copy(

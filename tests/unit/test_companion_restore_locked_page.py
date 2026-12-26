@@ -565,3 +565,77 @@ out.focused = focused;
     )
 
     assert out["focused"] == (["words"] if moved else [])
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_damaged_locked_row_says_to_open_it_in_downloads(tmp_path: Path, language: str) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        r"""
+const ordinary = () => {
+  const made = row({ path: "/c.zip", state: "damaged" });
+  delete made.sheet;
+  return made;
+};
+copies = () => [row({ state: "damaged" }),
+  row({ path: "/b.zip", state: "damaged", unreadable: true }), ordinary()];
+await open();
+out.rows = rows().map((item) => item.text);
+""",
+    )
+
+    words = _words(language)
+    locked, unreadable, ordinary = out["rows"]
+    assert words["damaged_locked"] in locked
+    assert words["row_other_program"] not in locked
+    assert words["row_unreadable"] in unreadable
+    assert words["damaged_locked"] not in unreadable
+    assert words["row_other_program"] not in unreadable
+    assert words["row_damaged"] in ordinary
+    assert words["row_other_program"] in ordinary
+    assert words["damaged_locked"] not in ordinary
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_changed_copy_is_never_said_to_be_opened(tmp_path: Path, language: str) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        r"""
+copies = () => [row({ state: "damaged", not_ours: true })];
+await open();
+out.row = rows()[0];
+""",
+    )
+
+    words = _words(language)
+    text = out["row"]["text"]
+    assert out["row"]["disabled"] is True
+    assert words["unlock_not_ours"] in text
+    for key in ("row_damaged", "damaged_locked", "row_other_program"):
+        assert words[key] not in text
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_copy_the_disk_refused_is_not_advised_to_be_opened(tmp_path: Path, language: str) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        r"""
+started = [200, failed("damaged", { path: "/x.zip", file: "", explorer_opens: false,
+  unreadable: true, locked: true })];
+await open();
+await unlock();
+await click("btn-restore-start");
+await settle();
+out.card = card();
+""",
+    )
+
+    words = _words(language)
+    assert out["card"]["now"] == _fill(words["fail_unreadable"], path="/x.zip")
+    assert words["damaged_locked"] not in out["card"]["facts"]

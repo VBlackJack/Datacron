@@ -69,6 +69,8 @@ row (only ``state`` "ok" can be chosen)::
      "installer": str | null,       # Datacron-Setup.exe beside it; null for a locked copy
      "explorer_opens": bool,        # false: needs 7-Zip or WinRAR
      "unreadable": bool,            # "damaged": the disk refused to read it
+     "not_ours": true,              # only on a "damaged" locked copy that is not one of
+                                    # Datacron, or was changed: never to be opened
      "plain_folders": [str]}        # "plain": the folders it holds at its top
 
 A locked copy (known by the comment of its ZIP, or by its name) is never opened by the
@@ -436,7 +438,7 @@ def _locked_state(path: Path, label: LockedLabel | None) -> str | None:
     """Say what the structure of a locked copy is, without its words.
 
     ``None``: not a locked copy, to be read as any other ZIP. ``unreadable``: the disk
-    refused to read one that is.
+    refused to read one that is. ``not_ours``: not one of Datacron, or one that was changed.
     """
     if label is None and is_locked_name(path.name) is None:
         return None
@@ -454,7 +456,8 @@ def _locked_state(path: Path, label: LockedLabel | None) -> str | None:
             state = "newer"
         elif exc.reason != "words":
             # A readable archive under a name of ours is what it holds, not a locked copy.
-            state = None if label is None and _holds_manifest(path) else "damaged"
+            broken = "not_ours" if exc.reason == "not_ours" else "damaged"
+            state = None if label is None and _holds_manifest(path) else broken
     return state
 
 
@@ -494,6 +497,9 @@ def _told_without_reading(path: Path, row: dict[str, Any], status: os.stat_resul
     if state == "unreadable":
         _locked_row(row, "damaged", label, named)
         row["unreadable"] = True
+    elif state == "not_ours":
+        _locked_row(row, "damaged", label, named)
+        row["not_ours"] = True
     else:
         _locked_row(row, state, label, named)
     return True
@@ -1393,6 +1399,8 @@ class _Job(threading.Thread):
             return
         if state == "newer":
             raise _FailedError("newer", **self._newer(self.version))
+        if row.get("not_ours"):
+            raise _FailedError("not_ours", path=self.archive)
         if state == "damaged":
             locked_copy = {"locked": True} if "sheet" in row or self.accepted else {}
             raise _FailedError(

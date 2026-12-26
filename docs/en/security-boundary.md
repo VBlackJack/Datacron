@@ -258,6 +258,9 @@ are drawn by Datacron, not chosen.
 
 The format can be opened without Datacron. It was tried here with the 7-Zip command line and the
 `tar` of Windows, on small files; the 7-Zip window, Keka and PeaZip were not tried.
+What comes out is readable and lands beside the copy: opened in a synced folder or on a stick, it
+leaves the readable notes there, and a file deleted from an online account can stay in its recycle
+bin.
 
 ## Content-hash output
 
