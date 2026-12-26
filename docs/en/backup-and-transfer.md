@@ -262,10 +262,10 @@ and Linux): you can delete that unfinished `Datacron` folder once your notes are
 
 ### Notes put back into a folder sent to the internet
 
-Up to version 2026.1226.00, Datacron accepted a new folder in Google Drive, Proton Drive, Dropbox,
-Nextcloud or iCloud Drive. Your notes can be read there. If the page still offers **Use these
-notes** for that folder, press **Choose another copy**, put your notes back into the folder that
-Datacron proposes, then go to step 5. Otherwise, bring them back to this computer:
+Up to version 2026.1226.00, the panel could accept a new folder in Google Drive, Proton Drive,
+Dropbox, Nextcloud, iCloud Drive or another drive of this kind. Your notes can be read there. If the
+page still offers **Use these notes** for that folder, do not press it. Bring your notes back to
+this computer:
 
 1. Close your AI assistants and Datacron.
 2. Copy the whole folder, the one that holds `notes` and perhaps `memory`, to a short place such as
@@ -278,6 +278,9 @@ Datacron proposes, then go to step 5. Otherwise, bring them back to this compute
    go on the **Home** page.
 5. Once you have seen your notes in the new folder, delete the old folder, then delete it from the
    Recycle Bin of the computer and from the recycle bin of the website too.
+
+Regular backups that were set for the old folder fail once it is deleted. Remove them with
+`datacron backup configure --remove` and the `--vault` and `--memory-vault` of the old folder.
 
 ## What an archive holds
 
@@ -584,7 +587,7 @@ reused drive letter never receives a backup by mistake. To use a folder that los
 
 ### 2. Synced folders
 
-On the command line, Datacron recognises **OneDrive** folders only. For any other synced folder
+For a backup, the command line recognises **OneDrive** folders only. For any other synced folder
 (another cloud client, a redirected folder), `configure` says it treats it as an ordinary folder:
 add `--synced`.
 

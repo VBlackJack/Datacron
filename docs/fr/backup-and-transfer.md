@@ -278,10 +278,10 @@ dossier `Datacron` inachevé une fois tes notes revenues.
 
 ### Notes remises dans un dossier envoyé sur internet
 
-Jusqu'à la version 2026.1226.00, Datacron acceptait un nouveau dossier dans Google Drive, Proton
-Drive, Dropbox, Nextcloud ou iCloud Drive. Tes notes y sont lisibles. Si la page propose encore
-**Utiliser ces notes** pour ce dossier, appuie sur **Choisir une autre copie**, remets tes notes
-dans le dossier que Datacron propose, puis va à l'étape 5. Sinon, ramène-les sur cet ordinateur :
+Jusqu'à la version 2026.1226.00, le panneau pouvait accepter un nouveau dossier dans Google Drive,
+Proton Drive, Dropbox, Nextcloud, iCloud Drive ou un autre espace de ce genre. Tes notes y sont
+lisibles. Si la page propose encore **Utiliser ces notes** pour ce dossier, n'appuie pas dessus.
+Ramène tes notes sur cet ordinateur :
 
 1. Ferme tes assistants IA et Datacron.
 2. Copie le dossier entier, celui qui contient `notes` et peut-être `memory`, à un endroit court
@@ -294,6 +294,10 @@ dans le dossier que Datacron propose, puis va à l'étape 5. Sinon, ramène-les 
    sauvegardes sur la page **Accueil**.
 5. Une fois que tu as vu tes notes dans le nouveau dossier, supprime l'ancien, puis supprime-le aussi
    de la corbeille de l'ordinateur et de celle du site.
+
+Les sauvegardes régulières réglées pour l'ancien dossier échouent une fois qu'il est supprimé.
+Retire-les avec `datacron backup configure --remove` et les options `--vault` et `--memory-vault` de
+l'ancien dossier.
 
 ## Ce que contient une archive
 
@@ -623,9 +627,9 @@ utiliser un dossier qui a perdu ce fichier, relance `configure`.
 
 ### 2. Dossiers synchronisés
 
-En ligne de commande, Datacron ne reconnaît que les dossiers **OneDrive**. Pour tout autre dossier
-synchronisé (autre client cloud, dossier redirigé), `configure` indique qu'il le traite comme un
-dossier ordinaire : ajoute `--synced`.
+Pour une sauvegarde, la ligne de commande ne reconnaît que les dossiers **OneDrive**. Pour tout
+autre dossier synchronisé (autre client cloud, dossier redirigé), `configure` indique qu'il le
+traite comme un dossier ordinaire : ajoute `--synced`.
 
 Les archives d'une sauvegarde régulière ne sont pas chiffrées, et les personnes qui administrent le compte qui détient le
 dossier peuvent les lire. `configure` le dit une fois et demande une confirmation, ou accepte
