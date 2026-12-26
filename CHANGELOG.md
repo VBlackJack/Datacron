@@ -9,6 +9,8 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+## [2026.1226.01] - 2026-12-26
+
 ### Fixed
 
 - **The steps to open a locked copy without Datacron now start by putting it in the Downloads folder**, on the printed sheet, in the text beside the copy, in the guides and when the page finds a damaged copy. Followed as written in 2026.1226.00, they left the readable notes beside the copy: on the internet when it was in a synced folder such as OneDrive, on the stick when it was on one. **If you opened a copy that way**, delete `your-notes-open-next.zip` or `vos-notes-ouvrir-ensuite.zip` there, with what you took out, then from the Recycle Bin of the computer and the recycle bin of the online account too. **Upgrade**: Datacron replaces the text it left beside your copies when it makes a new copy in the same folder, unless you changed that text or it is kept online only: then delete it first, and the next copy brings the new one. A sheet already printed does not change: add by hand "open the copy in Downloads".
