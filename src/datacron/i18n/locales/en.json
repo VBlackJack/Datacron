@@ -2194,14 +2194,15 @@
       "sheet_with_title": "With Datacron",
       "sheet_with": "If the copy is on the internet, download it to the computer first. Open Datacron Companion, on the \"Home\" page press \"Get my notes back from a copy\", choose the copy, type the 8 words, press \"Open with the 8 words\", then \"Put my notes back\", and last \"Use these notes\".",
       "sheet_without_title": "Without Datacron",
-      "sheet_windows": "On Windows: install 7-Zip (www.7-zip.org). Right-click the copy (on Windows 11, then \"Show more options\"), choose 7-Zip, then \"Extract Here\", and type the 8 words. A double click is not enough: Windows cannot open this copy.",
+      "sheet_copy_first": "First put the copy in the Downloads folder, by downloading it or by copy and paste. Do not open it in OneDrive, Google Drive, Proton Drive or on a USB stick: what comes out can be read without the 8 words.",
+      "sheet_windows": "On Windows: install 7-Zip (www.7-zip.org). In Downloads, right-click the copy (on Windows 11, then \"Show more options\"), choose 7-Zip, then \"Extract Here\", and type the 8 words. A double click is not enough: Windows cannot open this copy.",
       "sheet_other_systems": "On a Mac or on Linux, a program that opens ZIP files protected by a password (AES-256), for example Keka or PeaZip.",
       "sheet_exact": "The password is the 8 words: in small letters, without accents, with one space between two words.",
-      "sheet_second_zip": "A second .zip file comes out: open it, it asks for no password.",
+      "sheet_second_zip": "A second .zip file comes out, with \"notes\" in its name: open it, it asks for no password.",
       "sheet_no_prompt": "If the second .zip file comes out without the 8 words being asked for, stop: this is not your copy.",
-      "sheet_wrong": "If the program says \"Wrong password\" or \"Data error\", the copy is not necessarily damaged. Read the words again, delete the .zip file that has just come out (not the copy), then start again. If it fails again, take another copy.",
+      "sheet_wrong": "If the program says \"Wrong password\" or \"Data error\", the copy is not necessarily damaged. Read the words again, delete the .zip file that has just come out (\"notes\" in its name), not the copy, then start again. If it fails again, take another copy.",
       "sheet_only_there": "Type these words only in 7-Zip, Keka or PeaZip, or in the Datacron page of your computer. Never in the window that opens when you download the copy.",
-      "sheet_elsewhere": "On someone else's computer, delete the files you took out when you have finished."
+      "sheet_elsewhere": "Keep the original copy. On someone else's computer, when you have finished, delete the copy you put there and everything that came out of it, in the Recycle Bin too."
     },
     "restore": {
       "more_renamed_one": "and {count} more",
@@ -2334,9 +2335,9 @@
       "unlock_sheet": "These words are those of sheet {typed}. This copy opens with sheet {sheet}.",
       "unlock_refused": "These words have the right sheet number, but they do not open this copy. Try another copy.",
       "unlock_not_ours": "This file is not a Datacron locked copy, or someone has changed it. Do not open it. Take another copy.",
-      "unlock_damaged": "This copy is damaged. Try another copy. Otherwise, 7-Zip can take out most of the notes.",
+      "unlock_damaged": "This copy is damaged. Try another copy. If you have none, copy and paste the damaged one into Downloads, unless it is already there: in that folder, 7-Zip can take out most of the notes.",
       "unlock_slow": "The copy has not answered yet. Wait a moment, then press \"Open with the 8 words\" again.",
-      "damaged_locked": "Its other files can still be there: open it with 7-Zip and the 8 words, it can take out most of them.",
+      "damaged_locked": "Some notes may still be readable in the damaged copy. If it is not already in Downloads, copy and paste it there. Then open it in Downloads with 7-Zip and the 8 words: 7-Zip can take out most of the notes.",
       "fail_words": "Check the 8 words, then start again. They do not open this copy, so it was not put back: {path}"
     },
     "errors": {
@@ -2827,8 +2828,8 @@
       "note_title": "DATACRON LOCKED COPY",
       "note_intro": "The .zip file beside this text holds locked notes. It takes 8 words to open it. They are normally printed or written on a sheet: its number is at the end of the file name. Without these words, nobody can open it.",
       "note_with": "WITH DATACRON\nIf the copy is on the internet, download it to the computer first. Open Datacron Companion, on the \"Home\" page press \"Get my notes back from a copy\", choose the copy, then type the 8 words.",
-      "note_without": "WITHOUT DATACRON\nOn Windows: install 7-Zip (www.7-zip.org). Right-click the copy (on Windows 11, then \"Show more options\"), choose 7-Zip, then \"Extract Here\", and type the 8 words. A double click is not enough: Windows cannot open this copy.\nOn a Mac or on Linux, with a program that opens ZIP files protected by a password (AES-256), for example Keka or PeaZip.\nThe password is the 8 words: in small letters, without accents, with one space between two words.\nA second .zip file comes out: open it, it asks for no password.",
-      "note_wrong": "If the program says \"Wrong password\" or \"Data error\", the copy is not necessarily damaged. Read the words again, delete the .zip file that has just come out (not the copy), then start again. If it fails again, take another copy.",
+      "note_without": "WITHOUT DATACRON\nFirst put the copy in the Downloads folder, by downloading it or by copy and paste. Do not open it in OneDrive, Google Drive, Proton Drive or on a USB stick: what comes out can be read without the 8 words.\nOn Windows: install 7-Zip (www.7-zip.org). In Downloads, right-click the copy (on Windows 11, then \"Show more options\"), choose 7-Zip, then \"Extract Here\", and type the 8 words. A double click is not enough: Windows cannot open this copy.\nOn a Mac or on Linux, with a program that opens ZIP files protected by a password (AES-256), for example Keka or PeaZip.\nThe password is the 8 words: in small letters, without accents, with one space between two words.\nA second .zip file comes out, with \"notes\" in its name: open it, it asks for no password.\nKeep the original copy. On someone else's computer, when you have finished, delete the copy you put there and everything that came out of it, in the Recycle Bin too.",
+      "note_wrong": "If the program says \"Wrong password\" or \"Data error\", the copy is not necessarily damaged. Read the words again, delete the .zip file that has just come out (\"notes\" in its name), not the copy, then start again. If it fails again, take another copy.",
       "note_newer": "If Datacron says that the copy is damaged or unknown, first install its latest version."
     },
     "shortened_list": {

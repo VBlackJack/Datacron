@@ -112,16 +112,25 @@ anciennes, et le rappel de sauvegarde ne les compte pas.
 Sous Windows, un double clic ne suffit pas : l'Explorateur de fichiers ne sait pas ouvrir ce
 fichier.
 
-1. Si la copie est sur internet, télécharge-la sur l'ordinateur.
+1. Mets la copie dans le dossier **Téléchargements** de l'ordinateur, sauf si elle y est déjà :
+   télécharge-la si elle est sur internet, sinon fais un copier-coller (la faire glisser pourrait la
+   déplacer). Ne l'ouvre pas dans OneDrive, Google Drive, Proton Drive ni sur une clé USB : ce qui en
+   sort se pose à côté d'elle et se lit sans les 8 mots. Si ton dossier Téléchargements part lui-même
+   sur internet, prends un autre dossier de l'ordinateur.
 2. Installe [7-Zip](https://www.7-zip.org).
-3. Fais un clic droit sur la copie (sous Windows 11, puis **Afficher plus d'options**), choisis
-   **7-Zip**, puis **Extraire Ici**.
+3. Dans Téléchargements, fais un clic droit sur la copie (sous Windows 11, puis **Afficher plus
+   d'options**), choisis **7-Zip**, puis **Extraire Ici**.
 4. Tape les 8 mots : en minuscules, sans accents, avec un seul espace entre deux mots.
-5. Un second fichier `.zip` sort. Ouvre-le : il ne demande aucun mot de passe.
+5. Un second fichier `.zip` sort, avec `notes` dans son nom. Ouvre-le : il ne demande aucun mot de
+   passe.
+
+**Pour vérifier les mots sans rien sortir :** fais un clic droit sur la copie comme à l'étape 3,
+choisis **7-Zip**, puis **Contrôler l'archive**, et tape les 8 mots. Rien n'est écrit : la copie peut
+rester où elle est. Si les mots sont bons, 7-Zip dit **Il n'y a pas d'erreurs**.
 
 Si tu ne peux pas installer 7-Zip, Windows a son propre outil, `tar`, qui s'utilise en tapant une
-ligne. Ouvre le dossier de la copie, fais un clic droit dans un espace vide et choisis
-**Ouvrir dans le Terminal** (Windows 11). Tape cette ligne, avec le nom de ton fichier à la place de
+ligne. Ouvre le dossier **Téléchargements**, où tu as mis la copie, fais un clic droit dans un espace
+vide et choisis **Ouvrir dans le Terminal** (Windows 11). Tape cette ligne, avec le nom de ton fichier à la place de
 `copy.zip` et tes mots à la place de `les 8 mots`, en gardant les guillemets, puis appuie sur
 **Entrée** :
 
@@ -147,14 +156,25 @@ verrouillée.
   plupart des notes peuvent encore y être.
 - Si le second `.zip` sort sans que les mots aient été demandés, arrête : ce n'est pas ta copie.
 - Ne tape jamais les mots dans la fenêtre qui s'ouvre quand tu télécharges la copie.
-- Sur l'ordinateur de quelqu'un d'autre, supprime ensuite ce que tu as sorti.
+- Garde la copie d'origine. Sur l'ordinateur de quelqu'un d'autre, supprime ensuite la copie que tu y
+  as mise et tout ce qui en est sorti, même dans la corbeille.
+- **Si tu as déjà ouvert une copie dans OneDrive, dans un autre dossier envoyé sur internet ou sur une
+  clé**, supprimes-en `vos-notes-ouvrir-ensuite.zip` (ou `your-notes-open-next.zip`) et ce que tu as
+  sorti, puis supprime-les aussi de la corbeille de l'ordinateur et de celle du site. Sur un OneDrive
+  de travail ou d'école, ton organisation peut peut-être encore les récupérer.
+- Le texte posé à côté de la copie et la feuille de la version 2026.1226.00 ne disaient pas où ouvrir
+  la copie. Datacron remplace ce texte quand il fait une nouvelle copie dans le même dossier, sauf si
+  tu l'as modifié ou s'il est gardé seulement en ligne (un nuage à côté de son nom) : supprime-le
+  alors d'abord, et la copie suivante apporte le nouveau. Sur une feuille déjà imprimée, ajoute à la
+  main : "ouvrir la copie dans Téléchargements".
 
 **Les faits techniques.** Un ZIP à une seule entrée, verrouillé en AES-256 de WinZip (AE-2). Les
 mots viennent d'une liste de 2 048, en français ou en anglais, et portent 80 bits aléatoires, ce qui
 est moins que 128 bits : voir la [frontière de sécurité](security-boundary.md#copie-verrouillée). Sur
 un disque FAT32, une copie de plus de 4 Go est refusée. Faire une copie demande de la place libre sur
 cet ordinateur, environ deux fois la taille de ce qui est copié, trois fois quand la copie reste sur
-le même disque. Les dépôts git des dossiers vont dans la copie avec leur historique. Les commandes
+le même disque. En ouvrir une sans Datacron demande de la place pour deux fois la taille de la copie,
+et pour les notes que tu en sors. Les dépôts git des dossiers vont dans la copie avec leur historique. Les commandes
 `datacron import` et `datacron backup verify` n'ouvrent pas une copie verrouillée.
 
 ## Retrouver tes notes depuis une copie

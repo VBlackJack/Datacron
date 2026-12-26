@@ -1,0 +1,35 @@
+COPIE VERROUILLÉE DATACRON
+
+Le fichier .zip à côté de ce texte contient des notes verrouillées. Il faut 8 mots pour l'ouvrir. Ils sont d'ordinaire imprimés ou écrits sur une feuille : son numéro est à la fin du nom du fichier. Sans ces mots, personne ne peut l'ouvrir.
+
+AVEC DATACRON
+Si la copie est sur internet, téléchargez-la d'abord sur l'ordinateur. Ouvrez Datacron Companion, page "Accueil", appuyez sur "Retrouver mes notes depuis une copie", choisissez la copie, puis tapez les 8 mots.
+
+SANS DATACRON
+Sous Windows : installez 7-Zip (www.7-zip.org). Faites un clic droit sur la copie (sous Windows 11, puis "Afficher plus d'options"), choisissez 7-Zip, puis "Extraire Ici", et tapez les 8 mots. Un double clic ne suffit pas : Windows ne sait pas ouvrir cette copie.
+Sur Mac ou Linux, avec un programme qui ouvre les fichiers ZIP protégés par mot de passe (AES-256), par exemple Keka ou PeaZip.
+Le mot de passe, ce sont les 8 mots : en minuscules, sans accents, avec un seul espace entre deux mots.
+Un second fichier .zip sort : ouvrez-le, sans mot de passe.
+
+Si le programme dit "Mauvais mot de passe" ou "Donnée erronée", la copie n'est pas forcément abîmée. Relisez les mots, supprimez le fichier .zip qui vient de sortir (pas la copie), puis recommencez. Si cela échoue encore, prenez une autre copie.
+
+Si Datacron dit que la copie est abîmée ou inconnue, installez d'abord sa dernière version.
+
+======================================================================
+
+DATACRON LOCKED COPY
+
+The .zip file beside this text holds locked notes. It takes 8 words to open it. They are normally printed or written on a sheet: its number is at the end of the file name. Without these words, nobody can open it.
+
+WITH DATACRON
+If the copy is on the internet, download it to the computer first. Open Datacron Companion, on the "Home" page press "Get my notes back from a copy", choose the copy, then type the 8 words.
+
+WITHOUT DATACRON
+On Windows: install 7-Zip (www.7-zip.org). Right-click the copy (on Windows 11, then "Show more options"), choose 7-Zip, then "Extract Here", and type the 8 words. A double click is not enough: Windows cannot open this copy.
+On a Mac or on Linux, with a program that opens ZIP files protected by a password (AES-256), for example Keka or PeaZip.
+The password is the 8 words: in small letters, without accents, with one space between two words.
+A second .zip file comes out: open it, it asks for no password.
+
+If the program says "Wrong password" or "Data error", the copy is not necessarily damaged. Read the words again, delete the .zip file that has just come out (not the copy), then start again. If it fails again, take another copy.
+
+If Datacron says that the copy is damaged or unknown, first install its latest version.

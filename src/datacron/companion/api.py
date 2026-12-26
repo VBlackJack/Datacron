@@ -926,6 +926,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "sheet_with_title",
             "sheet_with",
             "sheet_without_title",
+            "sheet_copy_first",
             "sheet_windows",
             "sheet_other_systems",
             "sheet_exact",

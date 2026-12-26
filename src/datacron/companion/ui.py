@@ -6964,9 +6964,16 @@ function restoreRowWay(row) {
     ways.push(row.installer
       ? restoreText("restore.row_newer_installer", { installer: row.installer })
       : restoreText("restore.row_newer", { url: RELEASES_URL }));
+  } else if (row.state === "damaged" && row.not_ours) {
+    // Someone else may have made or changed it: nothing invites to type the words.
+    ways.push(i18nText("restore.unlock_not_ours"));
   } else if (row.state === "damaged") {
     ways.push(i18nText(row.unreadable ? "restore.row_unreadable" : "restore.row_damaged"));
-    if (!row.explorer_opens) ways.push(i18nText("restore.row_other_program"));
+    // Only a locked copy has a sheet. It is opened away from where it is kept, so that
+    // nothing readable lands there; one that could not be read has no files to promise.
+    if (row.sheet !== undefined) {
+      if (!row.unreadable) ways.push(i18nText("restore.damaged_locked"));
+    } else if (!row.explorer_opens) ways.push(i18nText("restore.row_other_program"));
   } else if (row.state === "plain") {
     ways.push(restorePlainWay(row));
   } else if (row.state === "online") {
@@ -7055,7 +7062,7 @@ function restoreFailure(job) {
       params);
     if (params.file) facts.push(restoreText("restore.damaged_file", params));
     if (params.locked) {
-      facts.push(i18nText("restore.damaged_locked"));
+      if (!params.unreadable) facts.push(i18nText("restore.damaged_locked"));
     } else if (!params.explorer_opens) {
       facts.push(i18nText("restore.damaged_program"));
     } else if (!params.unreadable) {

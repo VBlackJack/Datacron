@@ -43,6 +43,8 @@ _SAID = {
         "tried_command": 'tar -xf "copy.zip" --passphrase "the 8 words"',
         "history": "The terminal can keep this line, with your words",
         "onedrive": "your OneDrive accounts (on Windows)",
+        "downloads_step": "1. Put the copy in the **Downloads** folder of the computer",
+        "tar_folder": "Open the **Downloads** folder, where you put the copy",
     },
     "fr": {
         "retry": "supprime le fichier `.zip` qui vient de sortir (pas la copie), puis recommence. "
@@ -58,6 +60,8 @@ _SAID = {
         "tried_command": 'tar -xf "copy.zip" --passphrase "les 8 mots"',
         "history": "Le terminal peut garder cette ligne, avec tes mots",
         "onedrive": "tes comptes OneDrive (sous Windows)",
+        "downloads_step": "1. Mets la copie dans le dossier **Téléchargements** de l'ordinateur",
+        "tar_folder": "Ouvre le dossier **Téléchargements**, où tu as mis la copie",
     },
 }
 

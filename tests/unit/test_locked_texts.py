@@ -24,6 +24,7 @@ import re
 
 import pytest
 
+from datacron.backup.locked import LOCKED_NAMES
 from datacron.companion.api import companion_i18n_bundle
 from datacron.i18n import t
 
@@ -33,6 +34,12 @@ _WRONG = {
     "en": ('"Wrong password"', '"Data error"'),
     "fr": ('"Mauvais mot de passe"', '"Donnée erronée"'),
 }
+
+
+_FOLDER = {"en": "Downloads folder", "fr": "dossier Téléchargements"}
+_DOWNLOADS = {"en": "Downloads", "fr": "Téléchargements"}
+_STICK = {"en": "USB stick", "fr": "clé USB"}
+_CLUE = "notes"
 
 
 def _said(key: str, language: str) -> str:
@@ -177,3 +184,44 @@ def test_an_opened_copy_says_which_button_comes_next(language: str) -> None:
     restore = companion_i18n_bundle(language)["restore"]
 
     assert f'"{restore["start"]}"' in restore["unlocked"]
+
+
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_the_sheet_says_first_where_to_put_the_copy(language: str) -> None:
+    page = _page(language)
+    keys = list(page)
+
+    assert keys[keys.index("sheet_without_title") + 1] == "sheet_copy_first"
+    said = page["sheet_copy_first"]
+    assert _FOLDER[language] in said
+    assert "OneDrive" in said
+    assert _STICK[language] in said
+
+
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_the_note_names_the_folder_before_the_button_of_7zip(language: str) -> None:
+    said = _said("backup.locked.note_without", language)
+
+    assert said.index(_FOLDER[language]) < said.index(_SEVEN_ZIP[language])
+
+
+@pytest.mark.parametrize(
+    "key", ["companion.restore.unlock_damaged", "companion.restore.damaged_locked"]
+)
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_damaged_copy_is_opened_in_the_downloads_folder(language: str, key: str) -> None:
+    assert _DOWNLOADS[language] in _said(key, language)
+
+
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_the_clue_that_names_the_second_file_is_true(language: str) -> None:
+    quoted = f'"{_CLUE}"'
+
+    assert quoted in _page(language)["sheet_second_zip"]
+    assert quoted in _page(language)["sheet_wrong"]
+    for key in ("note_without", "note_wrong"):
+        assert quoted in _said(f"backup.locked.{key}", language)
+    assert _CLUE in _said("backup.locked.inner_name", language)
+    name = t("backup.locked.file_name", locale=language, date="2026-12-26-08h11", sheet=3453)
+    assert re.fullmatch(LOCKED_NAMES, name)
+    assert _CLUE not in name.lower()
