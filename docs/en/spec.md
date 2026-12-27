@@ -69,8 +69,10 @@ Runtime logs default to `~/.datacron/logs`; `DATACRON_LOG_DIR` can select anothe
 `excluded_files`, `archive_tags`, `query_expansion`, `organization`, and `runbooks`. `line_endings` is `lf` or `crlf`; `history_mode` is
 `full` or `redacted`. `datacron_version` is a provenance stamp for the build that wrote the file,
 not a format compatibility gate. A `read_only` key in this file protects nothing: Datacron refuses
-to set it to `true`, and Diagnostics reports a file that already holds it. Use `DATACRON_READ_ONLY`
-or `force_read_only` in `policy.yaml`.
+to set it to `true`, and Diagnostics reports a file that already holds `read_only: true` while
+read-only mode is not really on. Use `datacron setup --read-only`, which sets `DATACRON_READ_ONLY`
+in the entry of each assistant, or `force_read_only` in `policy.yaml`. The same variable set on the
+user account is not enough: an assistant may start Datacron without passing it on.
 
 The `folders` mapping is loaded as configuration metadata. It defines neither a state machine nor
 write boundaries. Write boundaries come exclusively from `DATACRON_WRITE_PATHS`.
