@@ -250,6 +250,7 @@ _KNOWN_SYNC_PATH_PARTS: Final[frozenset[str]] = frozenset(
         "kdrive",
         "nextcloud",
         "onedrive",
+        "pcloud drive",
         "pclouddrive",
         "proton drive",
         "syncthing",
