@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal
 
-from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
+from datacron.backup import BackupError, printable, shell_quoted, shows_as_is
 from datacron.backup.layout import memories_that_replaced
 from datacron.backup.settings import BackupProfile, read_profiles
 from datacron.backup.status import (
@@ -106,9 +106,11 @@ def configure_command(vault: Path | str, memory: Path | str | None) -> str | Non
 
     ``None`` when a folder name holds a character that cannot be shown as it is.
     """
-    command = f"{_CONFIGURE_COMMAND} --vault {powershell_quoted(vault)}"
-    if memory is not None and str(memory) != str(vault):
-        command += f" --memory-vault {powershell_quoted(memory)}"
+    apart = memory is not None and str(memory) != str(vault)
+    quoted = shell_quoted([vault, memory] if apart and memory is not None else [vault])
+    command = f"{_CONFIGURE_COMMAND} --vault {quoted[0]}"
+    if apart:
+        command += f" --memory-vault {quoted[1]}"
     return command if shows_as_is(command) else None
 
 
@@ -129,10 +131,8 @@ def remove_command(profile: BackupProfile) -> str | None:
 
     ``None`` when a folder name holds a character that cannot be shown as it is.
     """
-    command = (
-        f"{_CONFIGURE_COMMAND} --remove --vault {powershell_quoted(profile.vault_root)}"
-        f" --memory-vault {powershell_quoted(profile.memory_root or profile.vault_root)}"
-    )
+    vault, memory = shell_quoted([profile.vault_root, profile.memory_root or profile.vault_root])
+    command = f"{_CONFIGURE_COMMAND} --remove --vault {vault} --memory-vault {memory}"
     return command if shows_as_is(command) else None
 
 
