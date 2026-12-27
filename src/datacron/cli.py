@@ -46,7 +46,7 @@ from datacron import __version__, cli_support
 from datacron.backup_health import moved_notice
 from datacron.bootstrap import ConfigCopyError, initialize_vault
 from datacron.cli_backup import refuse_backup_run, register_backup_commands
-from datacron.cli_enterprise import register_enterprise_commands
+from datacron.cli_enterprise import naming_a_refused_note, register_enterprise_commands
 from datacron.cli_help import (
     MEMORY_VAULT_HELP,
     REMAINING_WORDS,
@@ -187,6 +187,7 @@ from datacron.setup_wizard import (
 if TYPE_CHECKING:
     from datacron.config_contract import CompanionProfileSnapshot, ConfigValuesFileError
     from datacron.eval.baseline import BaselineComparison
+    from datacron.memory_compaction import MemoryCompactionReport
     from datacron.migration import MigrationResult
     from datacron.reliability import ReliabilityScan, ReliabilityViolation
     from datacron.team_template import TeamTemplate
@@ -506,9 +507,19 @@ def _load_vault_yaml(
     return load_vault_config(sidecar_vault_config(vault_root, settings=settings))
 
 
+def _failure_detail(exc: Exception) -> str:
+    """Describe a failure without quoting the content of a configuration file."""
+    if isinstance(exc, (ValueError, yaml.YAMLError)):
+        return describe_config_error(exc)
+    return str(exc)
+
+
 def _load_vault_yaml_or_exit(
     vault_root: Path,
     settings: Settings | None = None,
+    *,
+    say: Callable[..., str] = t,
+    exit_code: int | None = None,
 ) -> VaultConfig | None:
     """Load VAULT.yaml, or exit with a configuration error naming what is wrong.
 
@@ -518,14 +529,16 @@ def _load_vault_yaml_or_exit(
     """
     try:
         return _load_vault_yaml(vault_root, settings=settings)
-    except (ValueError, yaml.YAMLError) as exc:
+    except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
+        # The system reason alone: the path is already named.
+        reason = exc.strerror if isinstance(exc, OSError) else None
         _error(
-            t(
+            say(
                 "cli.config.not_loadable",
                 path=sidecar_vault_config(vault_root, settings=settings),
-                detail=describe_config_error(exc),
+                detail=reason or _failure_detail(exc),
             ),
-            exit_code=_EXIT_CONFIGURATION_ERROR,
+            exit_code=_EXIT_CONFIGURATION_ERROR if exit_code is None else exit_code,
         )
 
 
@@ -616,7 +629,8 @@ def status(
 
     config = _load_vault_yaml_or_exit(vault_root, settings=settings)
     reader = build_configured_reader(vault_root, read_only=True, settings=settings)
-    note_count = len(asyncio.run(reader.stat_notes()))
+    with naming_a_refused_note():
+        note_count = len(asyncio.run(reader.stat_notes()))
     memory = settings.memory_root
     dedicated = memory if memory is not None and memory != vault_root else None
     assistants = cli_support.assistant_memory(vault_root) if dedicated is None else None
@@ -720,7 +734,7 @@ def _ops_writer(vault_root: Path, settings: Settings) -> FilesystemVaultWriter:
     return FilesystemVaultWriter(
         vault_root,
         _maintenance_settings(vault_root, settings),
-        _load_vault_yaml(vault_root, settings=settings) or VaultConfig(),
+        _load_vault_yaml_or_exit(vault_root, settings=settings) or VaultConfig(),
     )
 
 
@@ -976,6 +990,7 @@ def ops_inspect_id(
 
     vault_root, settings = _bind_cli_vault(vault, memory_vault)
     started = _log_invocation("ops.inspect-id", vault=str(vault_root))
+    _load_vault_yaml_or_exit(vault_root, settings=settings)
     try:
         scan = scan_vault_read_only(
             vault_root,
@@ -1506,9 +1521,98 @@ def _refuse_identity(
     _error(t("cli.index.identity_damaged", detail=exc))
 
 
-def _refuse_busy_index(vault_root: Path, exc: BaseException) -> NoReturn:
+def _refuse_busy_index(
+    vault_root: Path, exc: BaseException, *, say: Callable[..., str] = t
+) -> NoReturn:
     _LOGGER.error("cli index found the index busy (vault=%s): %s", vault_root, exc)
-    _error(t("cli.index.busy"))
+    _error(say("cli.index.busy"))
+
+
+def _refuse_unavailable_index(
+    vault_root: Path, exc: BaseException, *, say: Callable[..., str] = t
+) -> NoReturn:
+    """Report a lock-free refusal, such as a full disk, that no rebuild would cure."""
+    _LOGGER.error("cli could not open the index (vault=%s): %s", vault_root, exc)
+    # The system reason alone: the raw text holds an error number and a doubled path.
+    reason = exc.strerror if isinstance(exc, OSError) else None
+    _error(say("cli.index.unavailable", detail=reason or exc))
+
+
+def _refuse_refused_file(vault_root: Path, exc: OSError) -> NoReturn:
+    """Name what the system refused: an identity file is not the search index."""
+    from datacron.graph_health import (  # noqa: PLC0415
+        describe_identity_failure,
+        is_identity_file_failure,
+    )
+
+    if is_identity_file_failure(exc):
+        _LOGGER.error("cli index was refused an identity file (vault=%s): %s", vault_root, exc)
+        detail = describe_identity_failure(exc, Path(str(exc.filename)))
+        _error(t("cli.index.identity_damaged", detail=detail))
+    _refuse_unavailable_index(vault_root, exc)
+
+
+def _refuse_damaged_index(
+    vault_root: Path,
+    settings: Settings,
+    exc: BaseException,
+    *,
+    say: Callable[..., str] = t,
+) -> NoReturn:
+    _LOGGER.error("cli refused a damaged index (vault=%s): %s", vault_root, exc)
+    typer.secho(say("cli.index.damaged"), fg=typer.colors.RED, err=True)
+    for line in cli_support.command_lines(
+        _REINDEX_COMMAND, _vault_options(vault_root, settings.memory_root)
+    ):
+        typer.echo(line, err=True)
+    raise typer.Exit(code=1) from exc
+
+
+def _refuse_index_error(
+    vault_root: Path,
+    settings: Settings,
+    exc: sqlite3.Error,
+    *,
+    say: Callable[..., str] = t,
+) -> NoReturn:
+    """Say what SQLite refused, and name a rebuild only when the file is damaged."""
+    from datacron.indexing.fts5_store import is_index_busy, is_index_damaged  # noqa: PLC0415
+
+    if is_index_busy(exc):
+        _refuse_busy_index(vault_root, exc, say=say)
+    if is_index_damaged(exc):
+        _refuse_damaged_index(vault_root, settings, exc, say=say)
+    _refuse_unavailable_index(vault_root, exc, say=say)
+
+
+def _refuse_index_behind(
+    vault_root: Path,
+    settings: Settings,
+    failure: sqlite3.Error | None,
+    *,
+    say: Callable[..., str],
+) -> None:
+    """After the report of an archiving, say that the index did not follow, and why."""
+    if failure is None:
+        return
+    typer.secho(say("cli.compact_memory.index_behind"), fg=typer.colors.RED, err=True)
+    _refuse_index_error(vault_root, settings, failure, say=say)
+
+
+def _run_stdio_or_refuse_index(vault_root: Path, settings: Settings) -> None:
+    """Run the stdio server; an index it cannot open ends in a sentence on stderr."""
+    from datacron.mcp.server import run_stdio  # noqa: PLC0415
+
+    failure: BaseException | None = None
+    try:
+        asyncio.run(run_stdio(settings=settings, vault_root=vault_root))
+    except* sqlite3.Error as group:
+        # The server's task group wraps what its startup raises, possibly more than once.
+        failure = group
+        while isinstance(failure, BaseExceptionGroup):
+            failure = failure.exceptions[0]
+    if isinstance(failure, sqlite3.Error):
+        _refuse_index_error(vault_root, settings, failure)
 
 
 @app.command(help=t("cli.index.help"))
@@ -1525,22 +1629,20 @@ def index(
 
     vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
     try:
-        asyncio.run(_run_index(vault_root, drop_first=False, settings=settings))
+        with naming_a_refused_note():
+            asyncio.run(_run_index(vault_root, drop_first=False, settings=settings))
     except (DuplicateNoteIdentityError, IdentitySidecarError) as exc:
         _refuse_identity(vault_root, exc)
     except (sqlite3.DatabaseError, IndexMetaError) as exc:
         if is_index_busy(exc):
             _refuse_busy_index(vault_root, exc)
         if isinstance(exc, sqlite3.DatabaseError) and not is_index_damaged(exc):
+            if isinstance(exc, sqlite3.OperationalError):
+                _refuse_unavailable_index(vault_root, exc)
             raise
-        _LOGGER.error("cli.index refused a damaged index (vault=%s): %s", vault_root, exc)
-        typer.secho(t("cli.index.damaged"), fg=typer.colors.RED, err=True)
-        dedicated = settings.memory_root
-        for line in cli_support.command_lines(
-            _REINDEX_COMMAND, _vault_options(vault_root, dedicated)
-        ):
-            typer.echo(line, err=True)
-        raise typer.Exit(code=1) from exc
+        _refuse_damaged_index(vault_root, settings, exc)
+    except OSError as exc:
+        _refuse_refused_file(vault_root, exc)
 
 
 @app.command(help=t("cli.reindex.help"))
@@ -1554,13 +1656,16 @@ def reindex(
 
     vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
     try:
-        asyncio.run(_run_index(vault_root, drop_first=True, settings=settings))
+        with naming_a_refused_note():
+            asyncio.run(_run_index(vault_root, drop_first=True, settings=settings))
     except (DuplicateNoteIdentityError, IdentitySidecarError) as exc:
         _refuse_identity(vault_root, exc)
     except sqlite3.OperationalError as exc:
-        if not is_index_busy(exc):
-            raise
-        _refuse_busy_index(vault_root, exc)
+        if is_index_busy(exc):
+            _refuse_busy_index(vault_root, exc)
+        _refuse_unavailable_index(vault_root, exc)
+    except OSError as exc:
+        _refuse_refused_file(vault_root, exc)
     except IndexRebuildError as exc:
         _LOGGER.error("cli.reindex failed (vault=%s): %s", vault_root, exc)
         _error(t("cli.reindex.failed", detail=exc))
@@ -1685,9 +1790,9 @@ def reorganize(
             memory_vault,
             error_exit_code=_EXIT_CONFIGURATION_ERROR,
         )
-    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+    except (OSError, RuntimeError, TypeError, ValueError, yaml.YAMLError) as exc:
         _error(
-            t("cli.reorganize.bad_config", detail=str(exc)),
+            t("cli.reorganize.bad_config", detail=_failure_detail(exc)),
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
     if not vault_root.is_dir():
@@ -1696,13 +1801,9 @@ def reorganize(
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
 
-    try:
-        config = _load_vault_yaml(vault_root, settings=settings)
-    except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
-        _error(
-            t("cli.reorganize.bad_config", detail=str(exc)),
-            exit_code=_EXIT_CONFIGURATION_ERROR,
-        )
+    config = _load_vault_yaml_or_exit(
+        vault_root, settings=settings, say=_machine_text if as_json else t
+    )
     if config is None:
         if freshness_days is None and not freshness_by_type:
             _error(
@@ -1724,7 +1825,7 @@ def reorganize(
         )
     except (OrganizationConfigurationError, OSError) as exc:
         _error(
-            t("cli.reorganize.bad_config", detail=str(exc)),
+            t("cli.reorganize.bad_config", detail=_failure_detail(exc)),
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
     if selected is not None:
@@ -1746,6 +1847,7 @@ def scrub_init(
     """Explicitly create configured integrity canaries without overwriting any."""
     vault_root, bound_settings = _bind_cli_vault(vault, memory_vault)
     settings = _maintenance_settings(vault_root, bound_settings)
+    _load_vault_yaml_or_exit(vault_root, settings=settings)
     scope = SingleTenantVaultScope(vault_root, settings)
     sidecar_root = resolve_sidecar_root(vault_root, settings=settings)
     write_policy = WritePolicy(settings, probe_directory_durability(sidecar_root))
@@ -1770,10 +1872,13 @@ def scrub(
 ) -> None:
     """Run one configured, resumable, alert-only integrity scrub window."""
     vault_root, settings = _bind_cli_vault(vault, memory_vault)
+    _load_vault_yaml_or_exit(vault_root, settings=settings)
     try:
         state = asyncio.run(_run_scrub(vault_root, settings))
     except (OSError, ValueError) as exc:
         _error(t("cli.scrub.failed", detail=str(exc)))
+    except sqlite3.Error as exc:
+        _refuse_index_error(vault_root, settings, exc)
     if state.anomalies:
         status = t("cli.scrub.state_critical")
     elif state.completed:
@@ -1963,6 +2068,8 @@ def eval_(
         _error(t("cli.eval.failed", detail=describe_config_error(exc)))
     except OSError as exc:
         _error(t("cli.eval.failed", detail=str(exc)))
+    except sqlite3.Error as exc:
+        _refuse_index_error(vault_root, settings, exc, say=_machine_text if json_output else t)
     if exit_code:
         raise typer.Exit(code=exit_code)
 
@@ -2744,6 +2851,10 @@ def migrate_memory(
     if resolved_enable_write is None:
         current = existing_client_settings(vault_root, client, scope)
         resolved_enable_write = bool(current[0]) if current is not None else False
+    # The migration reads the source VAULT.yaml itself and would not name it.
+    _load_vault_yaml_or_exit(
+        vault_root, settings=settings.model_copy(update={"memory_root": None}), exit_code=1
+    )
     started = _log_invocation(
         "migrate_memory",
         vault=str(vault_root),
@@ -2765,6 +2876,10 @@ def migrate_memory(
                 locale=cli_locale(),
             )
         )
+    except (yaml.YAMLError, ValidationError) as exc:
+        # The migration loads several of them, so none is singled out.
+        detail = describe_config_error(exc)
+        _error(t("cli.config.not_loadable", path="VAULT.yaml", detail=detail))
     except (MigrationError, NotADirectoryError, OSError, ValueError) as exc:
         _error(str(exc))
 
@@ -2874,6 +2989,9 @@ def _run_migration_cleanup_only(vault_root: Path, memory_root: Path, settings: S
         _error(t("cli.migrate_memory.cleanup_only_unsupported"))
     try:
         outcome = asyncio.run(pending)
+    except (yaml.YAMLError, ValidationError) as exc:
+        detail = describe_config_error(exc)
+        _error(t("cli.config.not_loadable", path="VAULT.yaml", detail=detail))
     except (MigrationError, NotADirectoryError, OSError, ValueError) as exc:
         _error(str(exc))
     for err_msg in outcome.client_errors:
@@ -3809,11 +3927,11 @@ def mcp_serve(
     if not vault_root.is_dir():
         typer.echo(f"Vault not found: {vault_root}", err=True)
         raise typer.Exit(code=1)
+    # Before the protocol starts: one sentence on stderr, nothing on stdout.
+    _load_vault_yaml_or_exit(vault_root, settings=settings)
     _LOGGER.info("cli.mcp_serve starting (vault=%s)", vault_root)
-    from datacron.mcp.server import run_stdio  # noqa: PLC0415
-
     try:
-        asyncio.run(run_stdio(settings=settings, vault_root=vault_root))
+        _run_stdio_or_refuse_index(vault_root, settings)
     except RootTopologyError as exc:
         _LOGGER.error("cli.mcp_serve refused overlapping roots: %s", exc)
         _error(t("cli.config.invalid", detail=str(exc)))
@@ -3961,9 +4079,17 @@ def graph_health_cmd(
     from datacron.graph_health import analyze_vault_graph  # noqa: PLC0415
 
     vault_root, settings = _bind_cli_vault(vault_opt or vault_arg, memory_vault)
+    say = _machine_text if as_json else t
+    _load_vault_yaml_or_exit(vault_root, settings=settings, say=say)
     try:
         report = asyncio.run(
             analyze_vault_graph(vault_root, settings=settings, hub_limit=hub_limit)
+        )
+    except (yaml.YAMLError, ValidationError) as exc:
+        # The analysis reads VAULT.yaml again, and it may have changed in between.
+        _error(
+            say("cli.config.not_loadable", path="VAULT.yaml", detail=describe_config_error(exc)),
+            exit_code=_EXIT_CONFIGURATION_ERROR,
         )
     except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
         _error(str(exc))
@@ -3983,6 +4109,11 @@ def graph_health_cmd(
             cross_vault_links=report.cross_vault_link_count,
         )
     )
+    if report.unreadable_note_count:
+        plural = "one" if report.unreadable_note_count == 1 else "other"
+        _print(t(f"cli.graph_health.unreadable_{plural}", count=report.unreadable_note_count))
+    if report.identity_error is not None:
+        _print(t("cli.index.identity_damaged", detail=report.identity_error))
     for broken in report.broken_links:
         _print(
             t(
@@ -4006,6 +4137,26 @@ def graph_health_cmd(
                 rel_path=hub.rel_path,
                 incoming_count=hub.incoming_count,
                 outgoing_count=hub.outgoing_count,
+            )
+        )
+
+
+def _print_compaction_items(report: MemoryCompactionReport) -> None:
+    """List the digests of an archiving, then what it left aside."""
+    for digest in report.digests_planned:
+        _print(
+            t(
+                "cli.compact_memory.digest_item",
+                digest_rel_path=digest.digest_rel_path,
+                source_note_count=digest.source_note_count,
+            )
+        )
+    for skipped in report.skipped_notes:
+        _print(
+            t(
+                "cli.compact_memory.skipped_item",
+                rel_path=skipped.rel_path,
+                reason=skipped.reason,
             )
         )
 
@@ -4045,12 +4196,18 @@ def compact_memory_cmd(
     ),
 ) -> None:
     """Consolidate historical _memory/journal/ notes into monthly archive digests."""
-    from datacron.memory_compaction import compact_vault_memory  # noqa: PLC0415
+    from datacron.memory_compaction import (  # noqa: PLC0415
+        CompactionIndexError,
+        compact_vault_memory,
+    )
 
     try:
         vault_root, settings = _bind_cli_vault(vault_opt or vault_arg, memory_vault)
     except (SystemPolicyError, ValidationError) as exc:
         _error(str(exc))
+    say = _machine_text if as_json else t
+    _load_vault_yaml_or_exit(vault_root, settings=settings, say=say)
+    index_failure: sqlite3.Error | None = None
     try:
         report = asyncio.run(
             compact_vault_memory(
@@ -4062,12 +4219,22 @@ def compact_memory_cmd(
                 locale=DEFAULT_LOCALE if as_json else cli_locale(),
             )
         )
+    except (yaml.YAMLError, ValidationError) as exc:
+        _error(
+            say("cli.config.not_loadable", path="VAULT.yaml", detail=describe_config_error(exc)),
+            exit_code=_EXIT_CONFIGURATION_ERROR,
+        )
     except (OSError, ValueError) as exc:
         _error(str(exc))
+    except CompactionIndexError as exc:
+        report, index_failure = exc.report, exc.cause
+    except sqlite3.Error as exc:
+        _refuse_index_error(vault_root, settings, exc, say=say)
 
     incomplete = not report.dry_run and bool(report.skipped_notes)
     if as_json:
         _print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+        _refuse_index_behind(vault_root, settings, index_failure, say=say)
         if incomplete:
             raise typer.Exit(code=_EXIT_COMPACTION_INCOMPLETE)
         return
@@ -4098,22 +4265,8 @@ def compact_memory_cmd(
                 digests_written=report.digests_written,
             )
         )
-    for digest in report.digests_planned:
-        _print(
-            t(
-                "cli.compact_memory.digest_item",
-                digest_rel_path=digest.digest_rel_path,
-                source_note_count=digest.source_note_count,
-            )
-        )
-    for skipped in report.skipped_notes:
-        _print(
-            t(
-                "cli.compact_memory.skipped_item",
-                rel_path=skipped.rel_path,
-                reason=skipped.reason,
-            )
-        )
+    _print_compaction_items(report)
+    _refuse_index_behind(vault_root, settings, index_failure, say=say)
     if incomplete:
         raise typer.Exit(code=_EXIT_COMPACTION_INCOMPLETE)
 
@@ -4305,6 +4458,7 @@ def config_set_cmd(
         ConfigContractError,
         ConfigPendingBatchError,
         ConfigReadOnlyError,
+        ConfigReadOnlyKeyError,
         ConfigValuesFileError,
         merge_companion_profile_values,
         read_values_file_text,
@@ -4396,8 +4550,8 @@ def config_set_cmd(
     )
     try:
         # Bound settings already carry the policy's force_read_only; `glossary import`
-        # refuses in the same case. VAULT.yaml's own read_only key is not consulted, so
-        # `config set` can still turn it off.
+        # refuses in the same case. VAULT.yaml's own read_only key has no effect; false
+        # stays accepted so that an old true can be cleared.
         if settings.read_only:
             raise ConfigReadOnlyError(say("cli.config.read_only_refused"))
         snap = write_vault_config_cas(
@@ -4413,7 +4567,12 @@ def config_set_cmd(
         typer.echo(say("cli.config.error_line", detail=detail), err=True)
         raise typer.Exit(code=exc.exit_code) from exc
     except ConfigContractError as exc:
-        typer.echo(say("cli.config.error_line", detail=exc), err=True)
+        typer.echo(
+            say("cli.config.vault_read_only_refused")
+            if isinstance(exc, ConfigReadOnlyKeyError)
+            else say("cli.config.error_line", detail=exc),
+            err=True,
+        )
         raise typer.Exit(code=exc.exit_code) from exc
     except OSError as exc:
         # A full disk or a refused folder, met while the file or its copy is written.
@@ -4662,11 +4821,13 @@ def mcp_entry() -> None:
     # Same binding as `mcp serve`; the server keeps its own write-path policy.
     # This program reads no argument, so no hint may tell to add one to its command.
     vault_root, settings = _bind_cli_vault(None, None, default_empty_write_paths=False, hint=[])
+    _load_vault_yaml_or_exit(vault_root, settings=settings)
     _LOGGER.info("datacron-mcp script entry starting (vault=%s)", vault_root)
-    from datacron.mcp.server import run_stdio  # noqa: PLC0415
-
     try:
-        asyncio.run(run_stdio(settings=settings, vault_root=vault_root))
+        _run_stdio_or_refuse_index(vault_root, settings)
+    except typer.Exit as exc:
+        # No command runner stands above this entry to turn it into an exit code.
+        raise SystemExit(exc.exit_code) from None
     except RootTopologyError as exc:
         _LOGGER.error("datacron-mcp refused overlapping roots: %s", exc)
         typer.echo(t("cli.config.invalid", detail=str(exc)), err=True)

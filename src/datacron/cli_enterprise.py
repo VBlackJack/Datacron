@@ -16,7 +16,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -55,6 +56,7 @@ from datacron.demo import run_demo
 from datacron.doctor import DoctorCheck, build_support_bundle, run_doctor
 from datacron.glossary import GlossaryImportError, import_glossary
 from datacron.i18n import DEFAULT_LOCALE
+from datacron.i18n import t as catalog_t
 from datacron.quality_check import run_quality_check
 from datacron.secret_scan import scan_vault_secrets
 from datacron.stats import compute_vault_stats
@@ -179,7 +181,11 @@ def audit_export(
     except ValueError as exc:
         fail(str(exc), exit_code=EXIT_USAGE_ERROR)
 
+    # The root CLI module imports this one, so the helper is imported when the command runs.
+    from datacron.cli import _load_vault_yaml_or_exit  # noqa: PLC0415
+
     vault_root, settings = bind_cli_vault(vault, memory_vault, error_exit_code=EXIT_USAGE_ERROR)
+    _load_vault_yaml_or_exit(vault_root, settings=settings)
     started = log_invocation("audit_export", vault=str(vault_root), format=fmt)
     try:
         result = audit_export_result(
@@ -217,6 +223,22 @@ def audit_export(
     else:
         echo_line(rendered.rstrip("\n") if fmt == "csv" else rendered)
     log_completion("audit_export", started)
+
+
+@contextmanager
+def naming_a_refused_note(*, machine: bool = False) -> Iterator[None]:
+    """End in one line naming the note when the system refuses to look at it.
+
+    The note is not skipped: a path left out of a sweep reads as a deleted note.
+    """
+    try:
+        yield
+    except OSError as exc:
+        if not str(exc.filename).casefold().endswith(".md"):
+            raise
+        locale = DEFAULT_LOCALE if machine else cli_locale()
+        detail = exc.strerror or str(exc)
+        fail(catalog_t("cli.config.not_loadable", locale=locale, path=exc.filename, detail=detail))
 
 
 def _doctor_label_key(item: DoctorCheck) -> str:
@@ -365,7 +387,8 @@ def stats(
     """Compute local adoption, freshness, and audit activity metrics read-only."""
     vault_root, settings = bind_cli_vault(vault, memory_vault, require_existing=True)
     started = log_invocation("stats", vault=str(vault_root))
-    report = compute_vault_stats(vault_root, settings=settings)
+    with naming_a_refused_note(machine=as_json):
+        report = compute_vault_stats(vault_root, settings=settings)
     if as_json:
         echo_line(json.dumps(report.to_dict(), indent=2))
     else:
@@ -472,7 +495,8 @@ def scan_secrets(
         vault, memory_vault, require_existing=True, error_exit_code=EXIT_USAGE_ERROR
     )
     started = log_invocation("scan_secrets", vault=str(vault_root), format=fmt)
-    report = scan_vault_secrets(vault_root, settings=settings)
+    with naming_a_refused_note(machine=fmt != "text"):
+        report = scan_vault_secrets(vault_root, settings=settings)
     if fmt == "json":
         echo_line(json.dumps(report.to_dict(), indent=2))
     elif fmt == "sarif":
@@ -515,14 +539,15 @@ def check(
         vault, memory_vault, require_existing=True, error_exit_code=EXIT_USAGE_ERROR
     )
     started = log_invocation("check", vault=str(vault_root), format=fmt, strict=strict)
-    report = run_quality_check(
-        vault_root,
-        settings=settings,
-        fail_on_secrets=fail_on_secrets or strict,
-        fail_on_stale=fail_on_stale or strict,
-        fail_on_broken_links=fail_on_broken_links or strict,
-        locale=cli_locale() if fmt == "text" else DEFAULT_LOCALE,
-    )
+    with naming_a_refused_note(machine=fmt != "text"):
+        report = run_quality_check(
+            vault_root,
+            settings=settings,
+            fail_on_secrets=fail_on_secrets or strict,
+            fail_on_stale=fail_on_stale or strict,
+            fail_on_broken_links=fail_on_broken_links or strict,
+            locale=cli_locale() if fmt == "text" else DEFAULT_LOCALE,
+        )
     if fmt == "json":
         echo_line(json.dumps(report.to_dict(), indent=2))
     elif fmt == "sarif":

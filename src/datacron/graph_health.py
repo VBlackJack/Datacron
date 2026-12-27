@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from datacron.core.config import Settings, get_settings
+from datacron.core.config import SIDECAR_DIR_NAME, Settings, get_settings
 from datacron.core.models import ChunkType
 from datacron.core.paths import (
     effective_extra_read_vaults,
@@ -29,7 +29,13 @@ from datacron.core.paths import (
     is_memory_rel_path,
 )
 from datacron.core.scope import NoteAdmissionPolicy
-from datacron.core.vault import build_configured_reader
+from datacron.core.vault import (
+    MIGRATED_ULID_SIDECAR_FILENAME,
+    ULID_SIDECAR_FILENAME,
+    IdentitySidecarError,
+    build_configured_reader,
+    collect_unreadable_notes,
+)
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.wikilinks import (
     OpenFence,
@@ -50,6 +56,9 @@ __all__ = [
     "OrphanNote",
     "analyze_graph_health",
     "analyze_vault_graph",
+    "describe_identity_failure",
+    "identity_file_rel_path",
+    "is_identity_file_failure",
 ]
 
 DEFAULT_HUB_LIMIT: Final[int] = 10
@@ -116,10 +125,89 @@ class GraphHealthReport:
     orphan_notes: list[OrphanNote] = field(default_factory=list)
     hub_notes: list[HubNote] = field(default_factory=list)
     cross_vault_links: list[CrossVaultLink] = field(default_factory=list)
+    unreadable_note_count: int = 0
+    identity_error: str | None = None
+    unverified_link_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the graph health report to a JSON-compatible dictionary."""
         return asdict(self)
+
+
+def is_identity_file_failure(exc: BaseException) -> bool:
+    """Say whether a note failed to load because of an identity file, not of itself."""
+    if isinstance(exc, IdentitySidecarError):
+        return True
+    if not isinstance(exc, OSError) or exc.filename is None:
+        return False
+    return Path(exc.filename).name in (ULID_SIDECAR_FILENAME, MIGRATED_ULID_SIDECAR_FILENAME)
+
+
+def identity_file_rel_path(exc: BaseException) -> str:
+    """Name the identity file that failed, as a path inside the sidecar."""
+    failed = str(exc.filename) if isinstance(exc, OSError) else str(exc)
+    name = (
+        MIGRATED_ULID_SIDECAR_FILENAME
+        if MIGRATED_ULID_SIDECAR_FILENAME in failed
+        else ULID_SIDECAR_FILENAME
+    )
+    return f"{SIDECAR_DIR_NAME}/{name}"
+
+
+def describe_identity_failure(exc: BaseException, sidecar: Path) -> str:
+    """Say which identity file failed and why, without the absolute path of the vault.
+
+    The text goes into reports that are published or attached to a ticket, and the
+    absolute path holds the account name of the person.
+    """
+    rel_path = identity_file_rel_path(exc)
+    if isinstance(exc, OSError):
+        reason = exc.strerror or type(exc).__name__
+    else:
+        reason = str(exc.__cause__ or exc)
+    failed = sidecar.with_name(rel_path.rsplit("/", 1)[-1])
+    return f"{rel_path}: {reason.replace(str(failed), rel_path)}"
+
+
+async def _identity_failure(reader: VaultReader) -> str | None:
+    """Return why the identity file failed, asking the identity store once."""
+    store = getattr(reader, "id_store", None)
+    if store is None:
+        return None
+    try:
+        await store.snapshot()
+    except (OSError, ValueError) as exc:
+        if is_identity_file_failure(exc):
+            return describe_identity_failure(exc, store.path)
+    return None
+
+
+def _link_key(text: str) -> str:
+    """Fold a link target or a note path to the form in which the two are compared."""
+    return text.strip().replace("\\", "/").lstrip("/").casefold().removesuffix(".md")
+
+
+def _unreadable_link_keys(unreadable: Sequence[str]) -> frozenset[str]:
+    """Return the paths and stems by which a link can name a note that was not read.
+
+    A link by alias or title cannot be recognised, since both are inside the note:
+    it stays reported as broken.
+    """
+    paths = [_link_key(rel_path) for rel_path in unreadable]
+    return frozenset([*paths, *(path.rsplit("/", 1)[-1] for path in paths)])
+
+
+async def _load_notes(
+    reader: VaultReader, notes: Sequence[Note] | None
+) -> tuple[list[Note], list[str]]:
+    """Return the notes to analyze and the paths of those found but not readable."""
+    if notes is None:
+        with collect_unreadable_notes() as unreadable:
+            listed = await reader.list_notes()
+        return listed, unreadable
+    # The caller read the notes itself; what it did not hand over was not readable.
+    read = {note.rel_path for note in notes}
+    return list(notes), [path for path in await reader.note_paths() if path not in read]
 
 
 def _is_exempt_from_orphan_check(rel_path: str) -> bool:
@@ -293,7 +381,9 @@ async def analyze_graph_health(
         settings=active_settings,
     )
 
-    note_list = list(notes) if notes is not None else await active_reader.list_notes()
+    note_list, unreadable = await _load_notes(active_reader, notes)
+    identity_error = await _identity_failure(active_reader) if unreadable else None
+    unreadable_keys = _unreadable_link_keys(unreadable)
     notes_by_id = {note.id: note for note in note_list}
     notes_by_folded_id = {note.id.casefold(): note.id for note in note_list}
     alias_cache: dict[str, str | None] = {}
@@ -305,6 +395,7 @@ async def analyze_graph_health(
     cross_vault_links: list[CrossVaultLink] = []
     total_links = 0
     resolved_links = 0
+    unverified_links = 0
 
     for note in note_list:
         src_vault = _vault_for_note(
@@ -320,6 +411,9 @@ async def analyze_graph_health(
             )
             if target_id is None:
                 total_outgoing_counts[note.id] += 1
+                if _link_key(target_alias) in unreadable_keys:
+                    unverified_links += 1
+                    continue
                 broken_links.append(
                     BrokenWikilink(
                         source_note_id=note.id,
@@ -388,6 +482,9 @@ async def analyze_graph_health(
         orphan_notes=orphan_notes,
         hub_notes=hub_notes,
         cross_vault_links=cross_vault_links,
+        unreadable_note_count=len(set(unreadable)),
+        identity_error=identity_error,
+        unverified_link_count=unverified_links,
     )
 
 
