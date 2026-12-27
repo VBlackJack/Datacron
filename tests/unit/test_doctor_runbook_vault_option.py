@@ -32,7 +32,7 @@ from datacron.core.config import reset_settings_cache
 from datacron.core.policy import ENV_POLICY_FILE
 
 _ENV_RUNBOOK = "DATACRON_RUNBOOK_VAULT"
-_DOMAIN = "CPDC"
+_DOMAIN = "CORP"
 _TEMPLATE: dict[str, Any] = {
     "language": "en",
     "readme": "README",

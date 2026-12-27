@@ -909,7 +909,7 @@ def test_an_entry_that_starts_datacron_counts_under_any_name(
 @pytest.mark.parametrize(
     ("name", "entry"),
     [
-        ("tools", {"command": "node", "args": ["--root", "G:/_Projects/Datacron"]}),
+        ("tools", {"command": "node", "args": ["--root", "D:/work/datacron"]}),
         ("git", {"command": "mcp-server-git", "args": ["--repository", "/home/me/datacron"]}),
         ("datacron-cloud", {"url": "https://example.test/mcp"}),
         ("other", {"command": "C:/Users/datacron/venv/python.exe", "args": ["server.py"]}),

@@ -569,8 +569,12 @@ def _describe(
     except OSError:
         row["state"], row["unreadable"] = "damaged", True
         return row if _is_file(path) else None  # None: the disk left
-    except _UNREADABLE:
-        other = row["kind"] == "other" and opener is None and not _looks_zip(path)
+    except _UNREADABLE as exc:
+        # A BackupError is a method Datacron never writes: under another name, that is
+        # a ZIP of the person, like a file that is no ZIP at all.
+        other = row["kind"] == "other" and (
+            isinstance(exc, BackupError) or (opener is None and not _looks_zip(path))
+        )
         row["state"] = "foreign" if other else "damaged"
         return row
     if aside and row["state"] == "plain":

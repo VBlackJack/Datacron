@@ -44,7 +44,7 @@ from datacron.audit_export import (
     parse_audit_timestamp,
 )
 from datacron.backup import BackupError, printable
-from datacron.backup.archive import MANIFEST_NAME
+from datacron.backup.archive import MANIFEST_NAME, read_bounded, refuse_unknown_methods
 from datacron.backup.configure import local_copy_refused
 from datacron.backup.destinations import (
     ASKED_LOOK_SECONDS,
@@ -137,6 +137,7 @@ from datacron.core.vault import NoteAdmissionPolicy, build_configured_reader
 from datacron.doctor import (
     finding_is_damage,
     index_failure,
+    ineffective_read_only_line,
     quick_check_index,
     run_doctor_async,
 )
@@ -185,7 +186,11 @@ from datacron.mcp.tools.payloads import collect_internal_causes
 from datacron.mcp.tools.read import list_notes_impl
 from datacron.mcp.tools.retrieval import protect_note_title
 from datacron.mcp.tools.search import search_regex_impl, search_text_impl
-from datacron.memory_compaction import DEFAULT_COMPACTION_DAYS, compact_vault_memory
+from datacron.memory_compaction import (
+    DEFAULT_COMPACTION_DAYS,
+    CompactionIndexError,
+    compact_vault_memory,
+)
 from datacron.migration import (
     MigrationError,
     MigrationResult,
@@ -353,6 +358,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "banner_read_only_settings",
             "banner_read_only_policy",
             "banner_read_only_configure",
+            "banner_read_only_ineffective",
             "banner_policy_active",
             "banner_profile_invalid",
             "error_status",
@@ -1251,6 +1257,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "results_dropped_other",
             "results_unreadable_one",
             "results_unreadable_other",
+            "results_incomplete",
             "preview_title",
             "preview_section",
             "preview_source",
@@ -1307,6 +1314,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "output_label",
             "analysis_done_one",
             "analysis_done_other",
+            "unreadable_one",
+            "unreadable_other",
+            "identity_damaged",
             "compaction_preview_done_one",
             "compaction_preview_done_other",
             "compaction_apply_done_one",
@@ -1347,6 +1357,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_title",
             "output_hint",
             "compaction_hint",
+            "compaction_index_behind",
             "orphan_hint",
             "orphan_journals",
             "broken_advice",
@@ -2627,11 +2638,18 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
     is_dual = vault_root is not None and settings.memory_root is not None
     absent = _missing_folders(vault_root, settings.memory_root, is_folder)
     missing = absent[0] if absent else None
+    read_only = bool(
+        settings.read_only or (active_policy is not None and active_policy.force_read_only)
+    )
+    read_only_line = (
+        None
+        if read_only or vault_root is None or not vault_ready
+        else ineffective_read_only_line(vault_root, settings, snapshot=vault_cfg_snap)
+    )
     return {
         "version": __version__,
-        "read_only": bool(
-            settings.read_only or (active_policy is not None and active_policy.force_read_only)
-        ),
+        "read_only": read_only,
+        "ineffective_read_only": None if read_only_line is None else str(read_only_line),
         "read_only_source": _read_only_source(env_settings, active_policy),
         "profile_write_enabled": bool(profile.enable_write),
         "policy": _policy_view(active_policy),
@@ -3634,11 +3652,15 @@ def _archived_problems(records: list[ArchiveRecord]) -> set[str]:
     for record in records:
         try:
             with zipfile.ZipFile(record.path) as archive:
-                if archive.getinfo(MANIFEST_NAME).file_size > _MANIFEST_PROBE_BYTES:
+                refuse_unknown_methods(archive.infolist())
+                header = archive.getinfo(MANIFEST_NAME)
+                if header.file_size > _MANIFEST_PROBE_BYTES:
                     continue
-                payload = json.loads(archive.read(MANIFEST_NAME).decode("utf-8"))
+                manifest = read_bounded(archive, header, _MANIFEST_PROBE_BYTES)
+                payload = json.loads(manifest.decode("utf-8"))
             return {printable(f"{row['role']}/{row['path']}") for row in payload["problems"]}
         except (
+            # A refused compression method is a BackupError, which is a ValueError.
             OSError,
             ValueError,
             KeyError,
@@ -4360,6 +4382,16 @@ def _reconfiguration_runs(
     return runs
 
 
+def _companion_durability(profile: CompanionProfile, policy: EnterprisePolicy | None) -> str | None:
+    """Return the durability the panel asks setup to write, or None to keep what is held.
+
+    Strict (forced by policy or chosen in the profile) upgrades existing entries. Best-effort
+    never downgrades one: it only seeds a new entry, so a strict set by the CLI survives.
+    """
+    forced = policy is not None and policy.require_strict_durability
+    return "strict" if forced or profile.durability == "strict" else None
+
+
 async def _reconfigure_clients(
     vault_root: Path,
     memory_root: Path,
@@ -4367,6 +4399,7 @@ async def _reconfigure_clients(
     client: str,
     install_scope: str,
     locale: str,
+    profile: CompanionProfile,
 ) -> tuple[list[InstallOutcome], list[str], list[str]]:
     """Point the clients at the Dual-Vault layout, each keeping its own write setting.
 
@@ -4390,6 +4423,8 @@ async def _reconfigure_clients(
     installs: list[InstallOutcome] = []
     errors: list[str] = []
     warnings: list[str] = list(left_alone)
+    _, active_policy = load_system_policy()
+    durability = _companion_durability(profile, active_policy)
     for position, (run_client, run_scope, write, read_only) in enumerate(runs):
         plan = SetupPlan(
             vault_path=vault_root,
@@ -4403,6 +4438,8 @@ async def _reconfigure_clients(
             locale=locale,
             claude_clients_as_detected=True,
             keep_client_write=True,
+            durability=durability,
+            default_durability=profile.durability,
         )
         try:
             result = await run_setup(plan)
@@ -4615,6 +4652,24 @@ async def _run_engine(
         ) from exc
 
 
+def _refuse_overlapping_roots(vault_path: Path, memory_path: Path, locale: str) -> None:
+    """Refuse at the preview what the engine would refuse after the confirmation."""
+    if memory_path == vault_path:
+        message = t("cli.migrate_memory.same_root", locale=locale, path=str(vault_path))
+    elif memory_path.is_relative_to(vault_path) or vault_path.is_relative_to(memory_path):
+        message = t(
+            "companion.errors.topology_memory_overlap",
+            locale=locale,
+            memory=memory_path,
+            vault=vault_path,
+        )
+    else:
+        return
+    raise CompanionRefusalError(
+        message, code="topology_overlap", field="memory_vault_path", path=str(memory_path)
+    )
+
+
 def _require_migration_folders(
     vault_str: str,
     memory_str: str,
@@ -4637,6 +4692,7 @@ def _require_migration_folders(
     vault_state = check_folder(vault_path)
     if vault_state != "ready":
         raise _folder_refusal(vault_state, vault_path, "vault_path", locale)
+    _refuse_overlapping_roots(vault_path, memory_path, locale)
     state = check_folder(memory_path)
     if state == "ready":
         return
@@ -4720,6 +4776,7 @@ async def run_companion_migration(
             client=options.client,
             install_scope=options.install_scope,
             locale=locale,
+            profile=profile_snap.profile,
         )
         warnings.extend(
             _companion_messages(
@@ -5035,17 +5092,25 @@ async def run_companion_compaction(
             raise PathConfinementError(
                 t("companion.errors.compaction_outside_write_paths", locale=locale)
             )
-    report = await compact_vault_memory(
-        resolved_root,
-        settings=settings,
-        older_than_days=days,
-        dry_run=dry_run,
-        locale=locale,
-    )
+    index_behind = False
+    try:
+        report = await compact_vault_memory(
+            resolved_root,
+            settings=settings,
+            older_than_days=days,
+            dry_run=dry_run,
+            locale=locale,
+        )
+    except CompactionIndexError as exc:
+        # The notes did change: an error answer would hide what was written.
+        _LOGGER.warning("Companion archived notes but could not update the index: %s", exc)
+        report, index_behind = exc.report, True
     payload_dict = report.to_dict()
     if SecretRedactor.retrieval_enabled(settings):
         redactor = SecretRedactor.from_settings(settings)
         payload_dict = redactor.redact_value(payload_dict)
+    if index_behind:
+        payload_dict["index_behind"] = True
     return payload_dict
 
 
@@ -5084,16 +5149,7 @@ async def run_companion_mcp_setup(
             for path in write_roots
             if any(is_within(path, root) for root in active_policy.allowed_write_roots)
         ]
-    # Strict (forced by policy or chosen in the profile) upgrades existing entries. Best-effort
-    # never downgrades one: it only seeds a new entry, so a strict set by the CLI survives.
-    durability = (
-        "strict"
-        if (
-            (active_policy is not None and active_policy.require_strict_durability)
-            or profile_snap.profile.durability == "strict"
-        )
-        else None
-    )
+    durability = _companion_durability(profile_snap.profile, active_policy)
     tool_profile: str | None
     if active_policy is None or not active_policy.allowed_tool_profiles:
         # No policy ceiling: keep whatever tool profile the client entry already has.

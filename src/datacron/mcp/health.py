@@ -35,6 +35,7 @@ from datacron.reliability import scan_vault_read_only
 from datacron.scrubber import read_scrubber_health
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from datacron.mcp.server import DatacronApp
@@ -192,7 +193,12 @@ async def build_health(
         and not pending_batch
         and (app.settings.durability != "strict" or app.durability_status.directory_flush_supported)
     )
-    integrity = _build_integrity(scan, detail=detail, limit=bounded_limit)
+    redact = (
+        app.secret_redactor.redact_text
+        if app.secret_redactor.retrieval_enabled(app.settings)
+        else None
+    )
+    integrity = _build_integrity(scan, detail=detail, limit=bounded_limit, redact=redact)
     # Reported beside the status, never inside it: a late backup is not a sick vault.
     backup = await asyncio.to_thread(read_backup_health, app.settings.memory_root or root, root)
     payload: dict[str, Any] = {
@@ -312,6 +318,7 @@ def _build_integrity(
     *,
     detail: HealthDetail,
     limit: int,
+    redact: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     """Build integrity counters and optional bounded reliability findings."""
     integrity: dict[str, Any] = {
@@ -325,11 +332,17 @@ def _build_integrity(
         "detail": detail,
     }
     if detail == "full":
-        integrity["findings"] = _build_findings(scan, limit=limit)
+        integrity["findings"] = _build_findings(scan, limit=limit, redact=redact or _unredacted)
     return integrity
 
 
-def _build_findings(scan: ReliabilityScan, *, limit: int) -> dict[str, Any]:
+def _unredacted(value: str) -> str:
+    return value
+
+
+def _build_findings(
+    scan: ReliabilityScan, *, limit: int, redact: Callable[[str], str]
+) -> dict[str, Any]:
     """Return findings in deterministic severity order within one global budget."""
     total = (
         len(scan.parse_errors)
@@ -347,18 +360,18 @@ def _build_findings(scan: ReliabilityScan, *, limit: int) -> dict[str, Any]:
 
     parse_errors = scan.parse_errors[:remaining]
     flagged_paths["frontmatter_parse_errors"].extend(
-        sanitize_metadata_value(value) for value in parse_errors
+        sanitize_metadata_value(redact(value)) for value in parse_errors
     )
     remaining -= len(parse_errors)
 
-    remaining = _append_violations(violations, scan.id_violations, remaining)
-    remaining = _append_violations(violations, scan.supersedes_cycles, remaining)
+    remaining = _append_violations(violations, scan.id_violations, remaining, redact)
+    remaining = _append_violations(violations, scan.supersedes_cycles, remaining, redact)
 
     mixed_eol_notes = scan.mixed_eol_notes[:remaining]
     flagged_paths["mixed_eol_notes"].extend(mixed_eol_notes)
     remaining -= len(mixed_eol_notes)
 
-    remaining = _append_violations(violations, scan.broken_wikilinks, remaining)
+    remaining = _append_violations(violations, scan.broken_wikilinks, remaining, redact)
     returned = limit - remaining
     return {
         "violations": violations,
@@ -374,25 +387,31 @@ def _append_violations(
     destination: list[dict[str, Any]],
     source: tuple[ReliabilityViolation, ...],
     remaining: int,
+    redact: Callable[[str], str],
 ) -> int:
     """Append sanitized violations without exceeding the remaining budget."""
     selected = source[:remaining]
-    destination.extend(_serialize_violation(item) for item in selected)
+    destination.extend(_serialize_violation(item, redact) for item in selected)
     return remaining - len(selected)
 
 
-def _serialize_violation(violation: ReliabilityViolation) -> dict[str, Any]:
+def _serialize_violation(
+    violation: ReliabilityViolation, redact: Callable[[str], str]
+) -> dict[str, Any]:
     """Sanitize display values while preserving address and baseline identities.
 
     ``rel_path`` remains byte-for-byte addressable. ``fingerprint`` remains the
     opaque hash of the raw key and is not recomputable from the sanitized key.
+    Display values are redacted like every other read before being sanitized.
     """
     payload = violation.to_dict()
-    payload["key"] = sanitize_metadata_value(violation.key)
+    payload["key"] = sanitize_metadata_value(redact(violation.key))
     if violation.target is not None:
-        payload["target"] = sanitize_metadata_value(violation.target)
+        payload["target"] = sanitize_metadata_value(redact(violation.target))
     if violation.details:
-        payload["details"] = sanitize_payload_strings(dict(violation.details))
+        payload["details"] = sanitize_payload_strings(
+            {name: redact(value) for name, value in violation.details}
+        )
     return payload
 
 

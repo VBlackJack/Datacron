@@ -403,6 +403,76 @@ def test_installer_build_picks_the_numerically_newest_inno_setup(tmp_path: Path)
     assert chosen.parent.name == "Inno Setup 10"
 
 
+def _release_step(name: str) -> dict[str, Any]:
+    steps = _workflow("release.yml")["jobs"]["release"]["steps"]
+    return dict(next(step for step in steps if step.get("name") == name))
+
+
+def _bash() -> str | None:
+    """Git's bash on Windows: the one found on PATH there is usually the WSL launcher."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    if git is None:
+        return None
+    for parent in Path(git).resolve().parents:
+        candidate = parent / "bin" / "bash.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def test_the_release_page_takes_the_changelog_section_before_the_generated_notes() -> None:
+    steps = _workflow("release.yml")["jobs"]["release"]["steps"]
+    names = [step.get("name") for step in steps]
+    notes = names.index("Prepare the release notes")
+    publish = names.index("Publish release with binaries")
+    assert names.index("Checkout legal notices") < notes < publish
+    assert steps[notes]["id"] == "notes"
+    assert steps[publish]["with"]["body_path"] == "${{ steps.notes.outputs.path }}"
+    assert steps[publish]["with"]["generate_release_notes"] == "true"
+
+
+@pytest.mark.skipif(_bash() is None, reason="bash is not installed")
+@pytest.mark.parametrize(("tag", "extracted"), [("v2026.1226.00", True), ("v1999.0101.00", False)])
+def test_the_release_notes_step_never_stops_a_publication(
+    tmp_path: Path, tag: str, extracted: bool
+) -> None:
+    """The tag is already public here: a failed extraction warns and passes no path."""
+    bash = _bash()
+    assert bash is not None
+    output = tmp_path / "github-output"
+    output.write_text("", encoding="utf-8")
+    interpreter = Path(sys.executable).as_posix()
+    script = f'python3() {{ "{interpreter}" "$@"; }}\n' + str(
+        _release_step("Prepare the release notes")["run"]
+    )
+    process = subprocess.run(
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        cwd=_WORKFLOWS.parents[1],
+        env={
+            **os.environ,
+            "REF_NAME": tag,
+            "RUNNER_TEMP": tmp_path.as_posix(),
+            "GITHUB_OUTPUT": output.as_posix(),
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+
+    assert process.returncode == 0, process.stderr
+    written = output.read_text(encoding="utf-8").strip()
+    if extracted:
+        assert written == f"path={tmp_path.as_posix()}/release-notes.md"
+        assert (tmp_path / "release-notes.md").read_text(encoding="utf-8").strip()
+    else:
+        assert written == ""
+        assert "::warning::" in process.stdout
+
+
 _SHA_PINNED_ACTION = re.compile(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}")
 _CHOCO_PINNED = re.compile(r"--version \d+(?:\.\d+)+")
 

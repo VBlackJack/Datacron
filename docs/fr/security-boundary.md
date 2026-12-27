@@ -266,9 +266,10 @@ mots sont tirés par Datacron, pas choisis.
   copies d'urgence et les fichiers sortis d'une copie verrouillée restent lisibles.
 - Pendant qu'une copie se fait, les fichiers sont d'abord recopiés, puis l'archive est construite,
   les deux sans verrou, dans des dossiers nommés `datacron-backup-...` du dossier temporaire de
-  l'ordinateur, et supprimés à la fin. Si l'ordinateur s'arrête ou si le processus est tué, ils
-  peuvent y rester, à supprimer à la main, jusqu'à ce qu'une copie ou une sauvegarde ultérieure de
-  Datacron, plus d'un jour après, les supprime.
+  l'ordinateur, et supprimés à la fin. Si l'ordinateur s'arrête, si le processus est tué ou si un
+  autre programme garde l'un d'eux ouvert, ils peuvent y rester, à supprimer à la main, jusqu'à ce
+  qu'une copie ou une sauvegarde ultérieure de Datacron, ou l'ouverture du panneau, plus d'un jour
+  après, les supprime.
 
 Le format s'ouvre sans Datacron. Il a été essayé ici avec la ligne de commande de 7-Zip et le `tar`
 de Windows, sur de petits fichiers ; la fenêtre de 7-Zip, Keka et PeaZip n'ont pas été essayés.

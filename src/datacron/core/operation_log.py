@@ -46,7 +46,7 @@ from datacron.core.durability import (
 )
 from datacron.core.hashing import sha256_bytes
 from datacron.core.logger import get_logger
-from datacron.core.paths import PathConfinementError, strict_json_loads
+from datacron.core.paths import PathConfinementError, openable_path, strict_json_loads
 from datacron.core.paths import is_link_stat as _is_link
 
 JsonScalar: TypeAlias = str | int | float | bool | None
@@ -587,7 +587,7 @@ class OperationJournal:
         unexpected: list[str] = []
         for candidate in sorted(pending_dir.iterdir()):
             path = self._guard_pending_target(candidate)
-            if _PENDING_TEMP_PATTERN.fullmatch(path.name) and path.is_file():
+            if _PENDING_TEMP_PATTERN.fullmatch(path.name) and openable_path(path).is_file():
                 continue
             if is_os_metadata_file(path):
                 continue

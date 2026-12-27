@@ -104,7 +104,9 @@ from datacron.core.paths import (
     effective_memory_root,
     is_memory_root_folder,
     is_memory_root_rel_path,
+    openable_path,
     strict_json_loads,
+    strip_prefix_from_error,
 )
 from datacron.core.recovery import BlockedOperation
 from datacron.core.scope import assert_path_chain_without_links
@@ -2811,9 +2813,14 @@ class OrganizationBatchTransaction:
         paths: list[Path] = []
         unexpected: list[str] = []
         for path in sorted(pending_root.iterdir()):
-            safe_path = self._assert_internal_path(path, allow_missing=False)
-            if _ATOMIC_RECEIPT_TEMP_PATTERN.fullmatch(safe_path.name) and safe_path.is_file():
+            # A leftover temporary can be over the Windows path limit, where the
+            # guard and a plain is_file() both report it missing.
+            if (
+                _ATOMIC_RECEIPT_TEMP_PATTERN.fullmatch(path.name)
+                and openable_path(self._assert_internal_path(path, allow_missing=True)).is_file()
+            ):
                 continue
+            safe_path = self._assert_internal_path(path, allow_missing=False)
             if is_os_metadata_file(safe_path):
                 continue
             if not safe_path.is_file() or safe_path.suffix != ".json":
@@ -2856,9 +2863,9 @@ class OrganizationBatchTransaction:
                     continue
                 safe_candidate = self._assert_internal_path(
                     candidate,
-                    allow_missing=False,
+                    allow_missing=True,
                 )
-                if not safe_candidate.is_file():
+                if not openable_path(safe_candidate).is_file():
                     raise RecoveryRequiredError(
                         "Recovery required: atomic receipt temporary is not a regular file"
                     )
@@ -2927,11 +2934,18 @@ class OrganizationBatchTransaction:
 
     @staticmethod
     def _delete_file_durable(path: Path) -> None:
-        if not path.exists():
+        # A leftover temporary can be over the Windows path limit, where the plain
+        # path reads as absent and would never be deleted.
+        reachable = openable_path(path)
+        if not reachable.exists():
             return
-        if not path.is_file():
+        if not reachable.is_file():
             raise OperationLogError(f"batch path is not a regular file: {path}")
-        unlink_with_windows_retry(path)
+        try:
+            with_windows_retry(reachable.unlink, path=path, action="file delete")
+        except OSError as exc:
+            strip_prefix_from_error(exc)
+            raise
         durable_flush_directory(path.parent)
 
     @staticmethod

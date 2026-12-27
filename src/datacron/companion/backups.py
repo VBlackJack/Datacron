@@ -38,8 +38,15 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import IO, Any, Final, TypeAlias, TypeVar
 
-from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
-from datacron.backup.archive import MANIFEST_NAME, MAX_MANIFEST_BYTES, Opener, cloud_only
+from datacron.backup import BackupError, printable, shell_quoted, shows_as_is
+from datacron.backup.archive import (
+    MANIFEST_NAME,
+    MAX_MANIFEST_BYTES,
+    Opener,
+    cloud_only,
+    read_bounded,
+    refuse_unknown_methods,
+)
 from datacron.backup.destinations import begin_look, marker_of, require_marked
 from datacron.backup.layout import DOCS_ROLE, LAYOUT_SINGLE, MEMORY_ROLE
 from datacron.backup.locked import LockedCopyError
@@ -365,9 +372,11 @@ def _zipped(path: Path, opener: Opener | None) -> Iterator[zipfile.ZipFile]:
     """Open the archive at ``path``, or what ``opener`` gives of a locked copy."""
     if opener is None:
         with zipfile.ZipFile(path) as archive:
+            refuse_unknown_methods(archive.infolist())
             yield archive
     else:
         with opener() as content, zipfile.ZipFile(content) as archive:
+            refuse_unknown_methods(archive.infolist())
             yield archive
 
 
@@ -376,8 +385,8 @@ def _real_names(archive: zipfile.ZipFile) -> dict[str, str]:
 
     Only the rows of the files say it, so the whole manifest is read.
     """
-    with archive.open(MANIFEST_NAME) as member:
-        rows = json.loads(member.read(MAX_MANIFEST_BYTES))["files"]
+    header = archive.getinfo(MANIFEST_NAME)
+    rows = json.loads(read_bounded(archive, header, MAX_MANIFEST_BYTES))["files"]
     return {row["stored"]: f"{row['role']}/{row['path']}" for row in rows if "stored" in row}
 
 
@@ -946,7 +955,7 @@ def _restore(profile: BackupProfile, record: ArchiveRecord) -> dict[str, Any] | 
     if not shows_as_is(archive):
         return None
     return {
-        "archive": powershell_quoted(archive),
+        "archive": shell_quoted([archive])[0],
         "separate_memory": bool(profile.memory_root) and profile.memory_root != profile.vault_root,
     }
 

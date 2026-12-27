@@ -41,7 +41,7 @@ from datacron.core.paths import (
     effective_extra_read_vaults,
     effective_memory_root,
 )
-from datacron.core.scope import ScopedVaultReader
+from datacron.core.scope import ScopedVaultReader, admits_note_path
 from datacron.core.temporal import rerank_temporal
 from datacron.core.vault import DuplicateNoteIdentityError, collect_unreadable_notes
 from datacron.indexing.fts5_store import fts5_query_terms
@@ -51,6 +51,7 @@ from datacron.indexing.ripgrep import (
     RegexGlobError,
     RipgrepError,
     RipgrepOutputError,
+    collect_search_gaps,
     effective_ripgrep_path,
     matches_vault_glob,
 )
@@ -91,6 +92,8 @@ _HOST_PATH_PATTERN: Final[re.Pattern[str]] = re.compile(
 _PATH_SEPARATORS: Final[str] = "\\/"
 _HOST_PATH_PLACEHOLDER: Final[str] = r"\g<lead><path>"
 SEARCH_QUERY_TOO_LARGE_CODE: Final[str] = "search_query_too_large"
+# Stands for any note of a folder when asking whether the policy admits notes there.
+_PROBE_NOTE_NAME: Final[str] = "note.md"
 
 
 async def _search_text_impl(
@@ -417,19 +420,22 @@ async def _search_regex_impl(
         rg_kwargs: dict[str, Any] = {}
         if extra_roots:
             rg_kwargs["extra_roots"] = extra_roots
-        raw_results = await app.ripgrep.search(
-            pattern=pattern,
-            vault_root=search_root,
-            glob=glob,
-            limit=bounded_limit,
-            store=app.store,
-            rg_path=effective_ripgrep_path(app.settings).path,
-            fallback_max_pattern_length=app.settings.regex_fallback_max_pattern_length,
-            fallback_timeout_seconds=app.settings.regex_fallback_timeout_seconds,
-            admit=app.scope.allows_note_rel_path,
-            max_frame_bytes=app.settings.regex_max_frame_bytes,
-            **rg_kwargs,
-        )
+        with collect_search_gaps(
+            lambda folder: admits_note_path(app.scope, f"{folder}/{_PROBE_NOTE_NAME}")
+        ) as gaps:
+            raw_results = await app.ripgrep.search(
+                pattern=pattern,
+                vault_root=search_root,
+                glob=glob,
+                limit=bounded_limit,
+                store=app.store,
+                rg_path=effective_ripgrep_path(app.settings).path,
+                fallback_max_pattern_length=app.settings.regex_fallback_max_pattern_length,
+                fallback_timeout_seconds=app.settings.regex_fallback_timeout_seconds,
+                admit=app.scope.allows_note_rel_path,
+                max_frame_bytes=app.settings.regex_max_frame_bytes,
+                **rg_kwargs,
+            )
         limit_reached = len(raw_results) >= bounded_limit
         raw_results = _filter_admitted_results(app, raw_results)
         with collect_locked_notes() as skipped:
@@ -475,8 +481,11 @@ async def _search_regex_impl(
     }
     if stale_index:
         payload["index_repair_skipped"] = True
-    if skipped:
-        payload["skipped_unreadable_notes"] = len(skipped)
+    unreadable = skipped | gaps.unreadable_notes
+    if unreadable:
+        payload["skipped_unreadable_notes"] = len(unreadable)
+    if gaps.incomplete:
+        payload["search_incomplete"] = True
     if repair["reindexed_notes"] or repair["deleted_notes"]:
         payload["index_repair"] = repair
     _audit(

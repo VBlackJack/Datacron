@@ -36,13 +36,17 @@ from datacron.core.config import (
 )
 from datacron.core.error_text import describe_config_error
 from datacron.core.frontmatter import FrontmatterError
-from datacron.core.logger import get_logger
 from datacron.core.models import Note
 from datacron.core.paths import sidecar_vault_config
 from datacron.core.scope import NoteAdmissionPolicy
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import SKIPPED_FOLDERS, build_configured_reader
-from datacron.graph_health import analyze_vault_graph
+from datacron.graph_health import (
+    analyze_vault_graph,
+    describe_identity_failure,
+    identity_file_rel_path,
+    is_identity_file_failure,
+)
 from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.organization.freshness import (
     FreshnessStatus,
@@ -71,7 +75,6 @@ _RULE_BROKEN_LINK: Final[str] = "datacron/broken-wikilink"
 _RULE_STALE: Final[str] = "datacron/note-stale"
 _RULE_INVALID_FRESHNESS: Final[str] = "datacron/note-freshness-invalid"
 _RULE_SCAN_ERROR: Final[str] = "datacron/scan-error"
-_LOGGER = get_logger(__name__)
 
 _RULE_DESCRIPTIONS: Final[dict[str, tuple[str, str]]] = {
     _RULE_SECRET: ("Exposed Secret", "error"),
@@ -186,6 +189,11 @@ def _safe_error_detail(exc: Exception, *, redactor: SecretRedactor | None) -> st
     detail = (
         describe_config_error(exc) if isinstance(exc, (ValueError, yaml.YAMLError)) else str(exc)
     )
+    return redactor.redact_text(detail) if redactor is not None else detail
+
+
+def _identity_detail(exc: Exception, sidecar: Path, *, redactor: SecretRedactor | None) -> str:
+    detail = describe_identity_failure(exc, sidecar)
     return redactor.redact_text(detail) if redactor is not None else detail
 
 
@@ -361,6 +369,7 @@ async def _scan_vault_notes_once(
     stale_count = 0
     invalid_count = 0
     scan_error_count = 0
+    identity_reported = False
 
     for rel_path, (abs_path, _mtime_ns) in sorted(note_entries.items()):
         normalized_rel = rel_path.replace("\\", "/")
@@ -398,23 +407,28 @@ async def _scan_vault_notes_once(
         try:
             note = await reader.parse_note_bytes(abs_path, raw_bytes)
         except (OSError, UnicodeDecodeError, FrontmatterError, ValueError) as exc:
-            if review_windows:
-                scan_error_count += 1
-                findings.append(
-                    QualityFinding(
-                        rule_id=_RULE_SCAN_ERROR,
-                        level="error",
-                        rel_path=emitted_rel,
-                        line=1,
-                        message=t(
-                            "quality_check.note_read_failed",
-                            locale=locale,
-                            detail=_safe_error_detail(exc, redactor=redactor),
-                        ),
-                    )
-                )
+            if not is_identity_file_failure(exc):
+                finding_path = emitted_rel
+                message_key = "quality_check.note_read_failed"
+                detail = _safe_error_detail(exc, redactor=redactor)
+            elif identity_reported:
+                # One cause, one finding: every note without an id fails on it.
+                continue
             else:
-                _LOGGER.warning("Skipping unreadable note %s: %s", abs_path, exc)
+                identity_reported = True
+                finding_path = identity_file_rel_path(exc)
+                message_key = "cli.index.identity_damaged"
+                detail = _identity_detail(exc, reader.id_store.path, redactor=redactor)
+            scan_error_count += 1
+            findings.append(
+                QualityFinding(
+                    rule_id=_RULE_SCAN_ERROR,
+                    level="error",
+                    rel_path=finding_path,
+                    line=1,
+                    message=t(message_key, locale=locale, detail=detail),
+                )
+            )
             continue
 
         parsed_notes.append(note)

@@ -242,7 +242,18 @@ _SMTO_ABORTIFHUNG: Final[int] = 0x0002
 _BROADCAST_TIMEOUT_MS: Final[int] = 5000
 
 _KNOWN_SYNC_PATH_PARTS: Final[frozenset[str]] = frozenset(
-    {"dropbox", "google drive", "icloud drive", "onedrive", "syncthing"}
+    {
+        "dropbox",
+        "google drive",
+        "icloud drive",
+        "iclouddrive",
+        "kdrive",
+        "nextcloud",
+        "onedrive",
+        "pclouddrive",
+        "proton drive",
+        "syncthing",
+    }
 )
 
 _MCP_SERVER_KEY: Final[str] = "datacron"

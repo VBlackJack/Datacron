@@ -24,7 +24,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
 
-from datacron.backup import BackupError, Notice
+from datacron.backup import BackupError, Notice, make_private
 from datacron.backup.archive import (
     ArchiveEntry,
     Manifest,
@@ -75,6 +75,7 @@ __all__ = [
 
 KIND_DESTINATION: Final[str] = "destination"
 KIND_LOCAL: Final[str] = "local"
+_PRIVATE_FOLDER_MODE: Final[int] = 0o700
 # Shown when a folder is given where the archive file is expected.
 _EXAMPLE_ARCHIVE_NAME: Final[str] = "datacron.zip"
 STATUS_DONE: Final[str] = "done"
@@ -228,6 +229,9 @@ def _publish(
         built = work / name
         manifest = write_archive(snapshot, built, include_history=history, on_phase=on_phase)
         size = publish_file(built, directory / name)
+    # A folder the person chose keeps the rights of this computer.
+    if kind == KIND_LOCAL:
+        make_private(directory / name)
     record = ArchiveRecord(
         name=name,
         directory=str(directory),
@@ -328,7 +332,8 @@ def _local_folder(key: str, sources: VaultSources) -> tuple[Path | None, list[No
         if exc.key != "backup.error.outside_allowed_roots":
             raise
         return None, [Notice("backup.notice.local_copy_refused", {"path": str(local)})]
-    local.mkdir(parents=True, exist_ok=True)
+    # It holds the notes and their history: a new one is for this account only.
+    local.mkdir(mode=_PRIVATE_FOLDER_MODE, parents=True, exist_ok=True)
     return local, []
 
 

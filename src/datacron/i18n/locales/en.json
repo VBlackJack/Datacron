@@ -352,7 +352,9 @@
       "orphan_item": "  [orphan] {rel_path} ({title})",
       "hub_item": "  [hub] {rel_path} (in={incoming_count}, out={outgoing_count})",
       "help": "Analyze wikilink integrity, orphan notes, hub notes, and cross-vault links.",
-      "top_help": "Maximum number of top hub notes to report."
+      "top_help": "Maximum number of top hub notes to report.",
+      "unreadable_one": "{count} note could not be read and is not counted here.",
+      "unreadable_other": "{count} notes could not be read and are not counted here."
     },
     "compact_memory": {
       "dry_run_summary": "Memory compaction preview (cutoff < {cutoff_date}): {candidate_count} journal notes across {digest_count} monthly digests ({superseded_count} superseded notes detected).",
@@ -380,6 +382,7 @@
       },
       "digest_revised": "_Text of this note as archived on {date}; it replaces the earlier section with the same heading._",
       "skipped_item": "  [skipped] {rel_path}: {reason}",
+      "index_behind": "Your notes were updated, but the search index was not.",
       "help": "Consolidate historical _memory/journal/ notes into monthly archive digests.",
       "older_than_help": "Consolidate journal notes older than this number of days.",
       "apply_help": "Write monthly digests and tag compacted source journals (default: --dry-run). Exit code 3 means done in part: the skipped entries are listed."
@@ -391,6 +394,7 @@
       "invalid": "Invalid Datacron configuration: {detail}",
       "home_unresolved": "{variable} starts with '~' and that home directory cannot be found: {value}",
       "read_only_refused": "Refusing to write VAULT.yaml: read-only mode is active (DATACRON_READ_ONLY or the enterprise policy force_read_only).",
+      "vault_read_only_refused": "read_only in VAULT.yaml does not protect your notes, so nothing was saved. To make everything read-only, set DATACRON_READ_ONLY=true in the environment, or force_read_only: true in policy.yaml. To stop only the AI assistants from writing, run `datacron setup --read-only`.",
       "companion_read_only_refused": "Refusing to change the Companion profile: read-only mode is active (DATACRON_READ_ONLY or the enterprise policy force_read_only); only ui_language may change.",
       "get_help": "Read `.datacron/VAULT.yaml` or Companion profile and its SHA-256 CAS hash.",
       "set_help": "Atomically write `.datacron/VAULT.yaml` or Companion profile with CAS verification.",
@@ -689,8 +693,9 @@
       "done": "Indexed {reindexed} notes ({skipped} unchanged, {deleted} removed) into {db_path} ({duration_ms:.0f} ms)",
       "busy": "The search index is busy: another program is using it. Try again in a moment.",
       "duplicate_id": "Two notes hold the same id {note_id}: {first} and {second}. The search index is not at fault. Change or remove the id line in one of the two, then run the command again.",
-      "identity_damaged": "A file of note identities cannot be read. The search index is not at fault. Correct or restore that file, then run the command again. {detail}",
-      "damaged": "The search index is damaged. It is made from your notes: rebuilding it changes none of them. Close your AI assistants, then run `datacron reindex`."
+      "identity_damaged": "A file of note identities cannot be read. The search index is not at fault. Correct or restore that file, then try again. {detail}",
+      "damaged": "The search index is damaged. It is made from your notes: rebuilding it changes none of them. Close your AI assistants, then run `datacron reindex`.",
+      "unavailable": "The search index could not be opened: {detail}"
     },
     "reindex": {
       "help": "Build, validate, and atomically publish a complete FTS5 replacement.",
@@ -867,7 +872,7 @@
       "unscheduled": "Task '{name}' removed.",
       "remove_manually": "Datacron installs nothing on this system: remove the cron line or launchd entry you added.",
       "cron_entry": "Add this line with 'crontab -e'. Datacron changes nothing.",
-      "launchd_entry": "Save this as ~/Library/LaunchAgents/datacron.backup.plist, then load it with 'launchctl load'. Datacron changes nothing.",
+      "launchd_entry": "Datacron changes nothing itself. Save this as ~/Library/LaunchAgents/datacron.backup.plist, then run: launchctl load ~/Library/LaunchAgents/datacron.backup.plist",
       "suggestion": {
         "onedrive_company": "Company OneDrive",
         "onedrive_personal": "Personal OneDrive",
@@ -1008,6 +1013,8 @@
     "config_invalid_summary": "VAULT.yaml failed to load: {detail}",
     "config_invalid_fix": "Repair .datacron/VAULT.yaml or inspect with `datacron config get`.",
     "config_ok_summary": "VAULT.yaml loaded cleanly.",
+    "read_only_line_summary": "{path} holds a read_only line, but this line protects nothing: your notes can still be changed.",
+    "read_only_line_fix": "To make everything read-only, set DATACRON_READ_ONLY=true, or force_read_only: true in policy.yaml. Otherwise, remove the line.",
     "index_absent_summary": "Search index has not been built yet.",
     "index_absent_fix": "Run `datacron index` to create the FTS5 index.",
     "index_invalid_summary": "Search index could not be read: {detail}",
@@ -1126,6 +1133,7 @@
       "disabled_unsaved": "Unavailable: save the folders first.",
       "locked_by_policy": "{label} (locked by policy)",
       "banner_read_only_configure": "One exception: Configure on the MCP Clients page stays available, and leaves the assistants able only to read.",
+      "banner_read_only_ineffective": "Your notes are not protected against changes: the file {path} holds a read_only line, but this line has no effect. To stop your assistants from writing, go to the MCP Clients page, untick the box that lets them write notes, then click Configure. This message goes away once the read_only line is removed from the file.",
       "panel_stopped": "The panel has stopped. Open Datacron Companion again (from the Start menu on Windows, or with the command datacron companion) and use the new window. If an action was running, check its result there.",
       "no_answer": "The panel no longer answers.",
       "disconnected": "Disconnected",
@@ -1467,6 +1475,7 @@
       "results_dropped_other": "{count} notes changed since indexing were left out: update the index.",
       "results_unreadable_one": "{count} locked or unreadable note was left out of the search.",
       "results_unreadable_other": "{count} locked or unreadable notes were left out of the search.",
+      "results_incomplete": "One of your folders could not be searched completely, so some passages may be missing. Search again in a moment.",
       "preview_title": "Text found and where it comes from",
       "mode_label": "Search mode",
       "preview_section": "Section",
@@ -1561,6 +1570,7 @@
       "check_title": "Link check",
       "output_hint": "Check the links to see the broken links and the notes with no link.",
       "compaction_hint": "The notes stay in their folder and their text does not change. A monthly summary note is written, and the archived notes come later in word searches. Run a preview first.",
+      "compaction_index_behind": "Your notes were updated, but the search index was not.",
       "orphan_hint": "This is not an error.",
       "hub_counts": "links to it: {incoming}, from it: {outgoing}",
       "compaction_nothing": "Nothing to archive in _memory/journal, the only folder looked at: its notes older than {days} days are already archived, or there are none.",
@@ -1568,6 +1578,9 @@
       "compact_planned_item_other": "{month}: {count} notes into {path}",
       "compact_skipped_item": "{path}: {reason}",
       "orphan_journals": "Journal notes and monthly summaries are not counted here.",
+      "unreadable_one": "{count} note could not be read and is not counted here.",
+      "unreadable_other": "{count} notes could not be read and are not counted here.",
+      "identity_damaged": "A file of note identities cannot be read. The search index is not at fault. Correct or restore that file, then try again. {detail}",
       "broken_advice": "To repair a broken link, correct the name between [[ and ]] in the note that holds it, or create the note it names.",
       "reason_anchor": "its header shares one value between several fields (YAML anchor), so it cannot be edited safely.",
       "reason_duplicate": "its header writes the same field more than once.",

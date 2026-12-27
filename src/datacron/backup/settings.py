@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, TypeVar
 
-from datacron.backup import BackupError
+from datacron.backup import BackupError, make_private
 from datacron.config_contract import ENV_COMPANION_CONFIG, HASH_ABSENT, companion_config_path
 from datacron.core.config import DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS
 from datacron.core.durability import atomic_durable_write
@@ -372,7 +372,10 @@ def _rewrite(
             if reminders:
                 payload[_REMINDERS_KEY] = reminders
             rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+            created = not path.exists()
             atomic_durable_write(path, rendered.encode("utf-8"))
+            if created:
+                make_private(path)
     except VaultLockBusyError as exc:
         raise BackupError("backup.error.settings_busy", path=str(path)) from exc
     return profiles

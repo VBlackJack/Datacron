@@ -25,7 +25,6 @@ import ctypes
 import importlib
 import io
 import os
-import shlex
 import sys
 import time
 import uuid
@@ -38,7 +37,7 @@ from typing import Any, Final, NoReturn
 import typer
 from pydantic import ValidationError
 
-from datacron.backup import powershell_quoted, printable, shows_as_is
+from datacron.backup import printable, shell_quoted, shows_as_is
 from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
 from datacron.core.config import (
@@ -86,7 +85,6 @@ EXIT_FAILURE: Final[int] = 1
 EXIT_USAGE_ERROR: Final[int] = 2
 # Inside double quotes, cmd or PowerShell still reads these. PowerShell takes the
 # curly double quotes for the straight one.
-_UNSAFE_IN_DOUBLE_QUOTES: Final[frozenset[str]] = frozenset('"%!$`\u201c\u201d\u201e')
 _COMMAND_INDENT: Final[str] = "    "
 # Typer carries its own click in recent releases and uses the external one before.
 _CLICK_GLOBALS: Final[tuple[str, ...]] = ("typer._click.globals", "click.globals")
@@ -124,17 +122,13 @@ def command_lines(
     if not all(shows_as_is(value) for value in values):
         return []
     on_windows = os.name == "nt" if windows is None else windows
-    plain = not any(_UNSAFE_IN_DOUBLE_QUOTES.intersection(value) for value in values)
+    quoted = shell_quoted(values, windows=on_windows)
+    plain = all(value.startswith('"') for value in quoted)
     parts = list(command)
-    for (option, _value), value in zip(options, values, strict=True):
+    for (option, _value), value in zip(options, quoted, strict=True):
         if option:
             parts.append(option)
-        if plain:
-            # A final backslash would escape the closing quote.
-            tail = "\\" if on_windows and value.endswith("\\") else ""
-            parts.append(f'"{value}{tail}"')
-        else:
-            parts.append(powershell_quoted(value) if on_windows else shlex.quote(value))
+        parts.append(value)
     line = _COMMAND_INDENT + " ".join(parts)
     return [line] if plain or not on_windows else [t("cli.command.powershell_only"), line]
 

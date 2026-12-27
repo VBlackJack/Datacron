@@ -75,9 +75,12 @@ def _vault_root(
     """
     # The root CLI module mounts this sub-application, so the shared helpers are
     # imported when a command runs, not when the module loads.
-    from datacron.cli import _bind_cli_vault  # noqa: PLC0415
+    from datacron.cli import _bind_cli_vault, _load_vault_yaml_or_exit  # noqa: PLC0415
 
-    return _bind_cli_vault(vault, memory_vault, error_exit_code=_EXIT_INPUT_ERROR)
+    vault_root, settings = _bind_cli_vault(vault, memory_vault, error_exit_code=_EXIT_INPUT_ERROR)
+    # A VAULT.yaml that does not load is named here, apart from the options and recipe.
+    _load_vault_yaml_or_exit(vault_root, settings=settings)
+    return vault_root, settings
 
 
 @app.command(help=t("cli.library.audit_help"))

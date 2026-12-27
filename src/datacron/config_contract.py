@@ -78,12 +78,14 @@ __all__ = [
     "ConfigContractError",
     "ConfigPendingBatchError",
     "ConfigReadOnlyError",
+    "ConfigReadOnlyKeyError",
     "ConfigValidationError",
     "ConfigValuesFileError",
     "LinkedPathError",
     "SymlinkDetectedError",
     "VaultConfigSnapshot",
     "companion_config_path",
+    "holds_ineffective_read_only",
     "merge_companion_profile_values",
     "read_companion_profile",
     "read_values_file_text",
@@ -131,6 +133,10 @@ class ConfigValidationError(ConfigContractError):
     """Raised when configuration values fail schema validation."""
 
     exit_code: int = EXIT_VALIDATION_ERROR
+
+
+class ConfigReadOnlyKeyError(ConfigValidationError):
+    """Raised when a write would add ``read_only: true``, which protects nothing."""
 
 
 class ConfigValuesFileError(ConfigValidationError):
@@ -256,6 +262,22 @@ def _verify_cas_precondition(
 _ALLOWED_VAULT_CONFIG_KEYS: Final[frozenset[str]] = frozenset(
     set(VaultConfig.model_fields) | {"archive_tags", "schema_version", "read_only"}
 )
+
+
+_HAND_WRITTEN_TRUE: Final[frozenset[str]] = frozenset({"true", "yes", "on", "1"})
+
+
+def holds_ineffective_read_only(values: Mapping[str, Any]) -> bool:
+    """Say whether VAULT.yaml asks for a read-only mode that nothing applies.
+
+    ``values`` is the ``values`` of a snapshot. An invalid file has default values
+    there, so the answer is False for it, whatever the file says.
+    """
+    raw = values.get("read_only")
+    if isinstance(raw, str):
+        return raw.strip().casefold() in _HAND_WRITTEN_TRUE
+    # YAML reads a bare 1 as a number; a boolean is a number too, and False is not 1.
+    return raw is True or (isinstance(raw, int) and raw == 1)
 
 
 def _extract_raw_archive_tags(payload: Mapping[str, Any]) -> list[str] | None:
@@ -634,6 +656,9 @@ def _write_vault_config_locked(
             raise ConfigValidationError("schema_version must be a positive integer")
     if "read_only" in changed and not isinstance(changed["read_only"], bool):
         raise ConfigValidationError("read_only must be a boolean")
+    # Only a changed value: a file that already holds true stays editable.
+    if changed.get("read_only") is True:
+        raise ConfigReadOnlyKeyError(t("cli.config.vault_read_only_refused"))
 
     cfg_path = Path(current.config_path)
     _verify_config_path_without_links(resolved_root, cfg_path, active_settings)

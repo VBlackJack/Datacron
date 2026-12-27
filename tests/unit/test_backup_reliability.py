@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import html
 import json
@@ -37,8 +38,9 @@ from pydantic_settings import SettingsError
 from typer.testing import CliRunner, Result
 
 import datacron
+from datacron import backup_health as backup_health_module
 from datacron import cli_backup
-from datacron.backup import BackupError
+from datacron.backup import BackupError, shell_quoted
 from datacron.backup import archive as archive_module
 from datacron.backup import destinations as destinations_module
 from datacron.backup import runner as runner_module
@@ -1313,7 +1315,13 @@ def test_control_characters_of_a_manifest_are_not_printed(vaults: Vaults, tmp_pa
 # Another computer
 
 
-def test_the_printed_setup_command_is_complete(vaults: Vaults, tmp_path: Path) -> None:
+@pytest.mark.parametrize("windows", [True, False])
+def test_the_printed_setup_command_is_complete(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    monkeypatch.setattr(
+        cli_backup, "shell_quoted", functools.partial(shell_quoted, windows=windows)
+    )
     (vaults.vault / "inbox").mkdir()
     (vaults.vault / "inbox" / "a.md").write_text("a", encoding="utf-8")
     (vaults.vault / "books").mkdir()
@@ -1331,8 +1339,8 @@ def test_the_printed_setup_command_is_complete(vaults: Vaults, tmp_path: Path) -
     result = _invoke("import", tmp_path / "a.zip", "--vault", docs, "--memory-vault", memory)
 
     expected = (
-        f"datacron setup --vault '{docs}' --memory-vault '{memory}' --enable-write "
-        f"--runbook-vault '{docs / 'books'}' --client all --scope user --yes"
+        f'datacron setup --vault "{docs}" --memory-vault "{memory}" --enable-write '
+        f'--runbook-vault "{docs / "books"}" --client all --scope user --yes'
     )
     assert expected in result.output
     assert str(docs / "inbox") in result.output.split("DATACRON_WRITE_PATHS")[1]
@@ -1679,9 +1687,13 @@ def test_a_folder_whose_name_ends_with_a_dot_is_listed(vaults: Vaults, tmp_path:
 # A printed command runs nothing
 
 
+@pytest.mark.parametrize("windows", [True, False])
 def test_the_printed_command_quotes_every_path_for_powershell(
-    vaults: Vaults, tmp_path: Path
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
 ) -> None:
+    monkeypatch.setattr(
+        cli_backup, "shell_quoted", functools.partial(shell_quoted, windows=windows)
+    )
     books = vaults.vault / "it's $(calc) \u2019x"
     books.mkdir()
     (books / "b.md").write_text("b", encoding="utf-8")
@@ -1697,7 +1709,12 @@ def test_the_printed_command_quotes_every_path_for_powershell(
 
     result = _invoke("import", tmp_path / "a.zip", "--vault", docs, "--memory-vault", memory)
 
-    assert f"--runbook-vault '{docs}{os.sep}it''s $(calc) \u2019\u2019x'" in result.output
+    quoted = (
+        f"'{docs}{os.sep}it''s $(calc) \u2019\u2019x'"
+        if windows
+        else shlex.quote(f"{docs}{os.sep}it's $(calc) \u2019x")
+    )
+    assert f"--runbook-vault {quoted}" in result.output
     assert "\u202e" not in result.output
     assert "in\\u202ebox" in result.output
 
@@ -2005,10 +2022,22 @@ def test_a_destination_lost_after_the_publication_fails_the_run(
     assert len(_profile().archives) == 2
 
 
-def test_the_card_command_quotes_every_single_quote_of_powershell() -> None:
-    command = configure_command("C:\\it\u2019s", None)
+@pytest.mark.parametrize("windows", [True, False])
+def test_the_card_command_quotes_every_single_quote_of_powershell(
+    monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    monkeypatch.setattr(
+        backup_health_module, "shell_quoted", functools.partial(shell_quoted, windows=windows)
+    )
 
-    assert command == "datacron backup configure --vault 'C:\\it\u2019\u2019s'"
+    # Alone, the curly quote is read as itself between double quotes.
+    alone = configure_command("C:\\it\u2019s", None)
+    # A name that double quotes would rewrite takes the form of the system.
+    command = configure_command("C:\\it\u2019s $x", None)
+
+    assert alone == 'datacron backup configure --vault "C:\\it\u2019s"'
+    quoted = "'C:\\it\u2019\u2019s $x'" if windows else "'C:\\it\u2019s $x'"
+    assert command == f"datacron backup configure --vault {quoted}"
 
 
 def test_no_command_holds_a_folder_name_that_cannot_be_shown(

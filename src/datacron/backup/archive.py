@@ -45,6 +45,8 @@ from pathlib import Path, PurePosixPath
 from typing import IO, Final
 from uuid import uuid4
 
+import yaml
+
 from datacron import __version__
 from datacron.backup import BackupError, Notice, printable
 from datacron.backup.device import (
@@ -82,6 +84,7 @@ from datacron.backup.layout import (
 from datacron.backup.leftovers import (
     new_temporary_folder,
     remove_leftovers,
+    remove_temporary_folder,
     remove_temporary_folders,
     temporary_folder,
 )
@@ -103,6 +106,7 @@ from datacron.core.durability import (
     read_bytes_with_windows_retry,
     replace_with_windows_retry,
 )
+from datacron.core.error_text import describe_config_error
 from datacron.core.operation_log import OperationJournal, OperationLogError
 from datacron.core.paths import (
     extended_length_path,
@@ -137,7 +141,9 @@ __all__ = [
     "holds_git",
     "publish_file",
     "publish_partial",
+    "read_bounded",
     "read_manifest",
+    "refuse_unknown_methods",
     "refused_for_length_alone",
     "remove_partial_copies",
     "repositories_in",
@@ -165,6 +171,9 @@ _SHORTENED_LIST_LOCALES: Final[tuple[str, ...]] = ("fr", "en")
 _SHORT_DIGEST_CHARS: Final[int] = 8
 _MAX_KEPT_SUFFIX_BYTES: Final[int] = 16
 _PARTIAL_SUFFIX: Final[str] = ".partial"
+# The only two methods Datacron writes. zipfile expands a block of any other one
+# whole, whatever size was asked for.
+_READABLE_METHODS: Final[frozenset[int]] = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 # A manifest folder that is the root of its vault.
 _ROOT_FOLDER: Final[str] = "."
 # The day of an ISO 8601 timestamp.
@@ -1595,7 +1604,7 @@ def snapshot_vault(
         if sink is not None:
             with suppress(OSError):  # it must not hide what stopped the run
                 sink.close()
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_temporary_folder(staging)
 
 
 def _journal_records(data: bytes, work: Path) -> tuple[list[tuple[str | None, bool]], bool]:
@@ -1650,7 +1659,13 @@ def _check_sidecar(
     try:
         load_vault_config(config)
     except Exception as exc:  # any loader failure makes the archive unusable
-        raise BackupError("backup.error.config_invalid", detail=str(exc)) from exc
+        # A YAML error quotes the faulty line, which belongs to the person.
+        detail = (
+            describe_config_error(exc)
+            if isinstance(exc, (ValueError, yaml.YAMLError))
+            else str(exc)
+        )
+        raise BackupError("backup.error.config_invalid", detail=detail) from exc
     for path in _ULID_PATHS:
         if path in files:
             identities = work / ULID_SIDECAR_FILENAME
@@ -1984,6 +1999,18 @@ def _bloated(size: int, packed: int) -> bool:
     return size >= RATIO_CHECK_MIN_BYTES and size > max(packed, 1) * MAX_COMPRESSION_RATIO
 
 
+def refuse_unknown_methods(infos: Iterable[zipfile.ZipInfo]) -> None:
+    """Refuse an archive holding a member Datacron did not write that way; open nothing."""
+    if any(info.compress_type not in _READABLE_METHODS for info in infos):
+        raise BackupError("backup.error.invalid_manifest", detail="compression method")
+
+
+def read_bounded(archive: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes:
+    """Read one member, expanding no more than its directory claims, nor ``limit``."""
+    with archive.open(info) as member:
+        return member.read(min(limit, info.file_size) + 1)
+
+
 def _read_members(archive: zipfile.ZipFile) -> Manifest:
     """Check the member list against the manifest before any member is extracted."""
     infos = archive.infolist()
@@ -1991,6 +2018,7 @@ def _read_members(archive: zipfile.ZipFile) -> Manifest:
     listed = any(info.filename == SHORTENED_LIST_NAME for info in infos)
     if len(infos) > MAX_ENTRIES + 1 + listed:
         raise BackupError("backup.error.too_large", detail=str(len(infos)))
+    refuse_unknown_methods(infos)
     members = {info.filename: info for info in infos}
     _require(len(members) == len(infos), "duplicate entry")
     header = members.pop(MANIFEST_NAME, None)
@@ -2005,7 +2033,7 @@ def _read_members(archive: zipfile.ZipFile) -> Manifest:
         raise BackupError("backup.error.too_large", detail=str(unpacked))
     if header.flag_bits & _ZIP_ENCRYPTED_FLAG:
         raise BackupError("backup.error.invalid_manifest", detail="encrypted")
-    manifest = _parse_manifest(archive.read(header))
+    manifest = _parse_manifest(read_bounded(archive, header, MAX_MANIFEST_BYTES))
     _validate_inventory(manifest.files)
     expected = {entry.member: entry for entry in manifest.files}
     if manifest.format_version >= _SHORTENED_FORMAT_VERSION:
@@ -2030,6 +2058,7 @@ def _read_members(archive: zipfile.ZipFile) -> Manifest:
 
 def _check_header(info: zipfile.ZipInfo, name: str) -> None:
     """Refuse a member that is not a plain, readable file."""
+    refuse_unknown_methods((info,))
     mode = info.external_attr >> 16
     if info.is_dir() or stat.S_ISLNK(mode) or info.flag_bits & _ZIP_ENCRYPTED_FLAG:
         raise BackupError("backup.error.unsafe_name", path=ascii(name)[1:-1])

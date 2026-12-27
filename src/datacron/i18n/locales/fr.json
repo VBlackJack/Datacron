@@ -352,7 +352,9 @@
       "orphan_item": "  [orpheline] {rel_path} ({title})",
       "hub_item": "  [hub] {rel_path} (entrants={incoming_count}, sortants={outgoing_count})",
       "help": "Analyse l'intégrité des wikilinks, les notes orphelines, les notes pivots et les liens inter-vaults.",
-      "top_help": "Nombre maximal de notes pivots principales à signaler."
+      "top_help": "Nombre maximal de notes pivots principales à signaler.",
+      "unreadable_one": "{count} note n'a pas pu être lue et n'est pas comptée ici.",
+      "unreadable_other": "{count} notes n'ont pas pu être lues et ne sont pas comptées ici."
     },
     "compact_memory": {
       "dry_run_summary": "Aperçu de compaction mémoire (seuil < {cutoff_date}) : {candidate_count} notes de journal réparties sur {digest_count} digests mensuels ({superseded_count} notes remplacées détectées).",
@@ -380,6 +382,7 @@
       },
       "digest_revised": "_Texte de cette note tel qu'archivé le {date} ; il remplace la section précédente de même titre._",
       "skipped_item": "  [ignoré] {rel_path} : {reason}",
+      "index_behind": "Vos notes ont été mises à jour, mais pas l'index de recherche.",
       "help": "Consolide les anciennes notes de _memory/journal/ en digests d'archive mensuels.",
       "older_than_help": "Consolide les notes de journal plus anciennes que ce nombre de jours.",
       "apply_help": "Écrit les digests mensuels et marque les journaux sources compactés (par défaut : --dry-run). Le code de sortie 3 signifie un résultat partiel : les entrées ignorées sont listées."
@@ -391,6 +394,7 @@
       "invalid": "Configuration Datacron invalide : {detail}",
       "home_unresolved": "{variable} commence par '~' et ce dossier personnel est introuvable : {value}",
       "read_only_refused": "Écriture de VAULT.yaml refusée : le mode lecture seule est actif (DATACRON_READ_ONLY ou force_read_only de la politique système).",
+      "vault_read_only_refused": "La ligne read_only de VAULT.yaml ne protège pas vos notes : rien n'a été enregistré. Pour tout mettre en lecture seule, définissez DATACRON_READ_ONLY=true dans l'environnement, ou force_read_only: true dans policy.yaml. Pour empêcher seulement les assistants IA d'écrire, lancez `datacron setup --read-only`.",
       "companion_read_only_refused": "Modification du profil Companion refusée : le mode lecture seule est actif (DATACRON_READ_ONLY ou force_read_only de la politique système) ; seul ui_language peut changer.",
       "get_help": "Lit `.datacron/VAULT.yaml` ou le profil Companion et son hash CAS SHA-256.",
       "set_help": "Écrit atomiquement `.datacron/VAULT.yaml` ou le profil Companion avec vérification CAS.",
@@ -689,8 +693,9 @@
       "done": "{reindexed} notes indexées ({skipped} inchangées, {deleted} supprimées) dans {db_path} ({duration_ms:.0f} ms)",
       "busy": "L'index de recherche est occupé : un autre programme l'utilise. Réessayez dans un instant.",
       "duplicate_id": "Deux notes portent le même identifiant {note_id} : {first} et {second}. L'index de recherche n'est pas en cause. Modifiez ou retirez la ligne id dans l'une des deux, puis relancez la commande.",
-      "identity_damaged": "Un fichier d'identifiants de notes ne peut pas être lu. L'index de recherche n'est pas en cause. Corrigez ou restaurez ce fichier, puis relancez la commande. {detail}",
-      "damaged": "L'index de recherche est endommagé. Il est fabriqué à partir de vos notes : le reconstruire n'en change aucune. Fermez vos assistants IA, puis exécutez `datacron reindex`."
+      "identity_damaged": "Un fichier d'identifiants de notes ne peut pas être lu. L'index de recherche n'est pas en cause. Corrigez ou restaurez ce fichier, puis réessayez. {detail}",
+      "damaged": "L'index de recherche est endommagé. Il est fabriqué à partir de vos notes : le reconstruire n'en change aucune. Fermez vos assistants IA, puis exécutez `datacron reindex`.",
+      "unavailable": "L'index de recherche n'a pas pu être ouvert : {detail}"
     },
     "reindex": {
       "help": "Construit, valide et publie atomiquement un index FTS5 de remplacement complet.",
@@ -867,7 +872,7 @@
       "unscheduled": "Tâche '{name}' supprimée.",
       "remove_manually": "Datacron n'installe rien sur ce système : supprimez la ligne cron ou l'entrée launchd que vous avez ajoutée.",
       "cron_entry": "Ajoutez cette ligne avec 'crontab -e'. Datacron ne modifie rien.",
-      "launchd_entry": "Enregistrez ceci sous ~/Library/LaunchAgents/datacron.backup.plist, puis chargez-le avec 'launchctl load'. Datacron ne modifie rien.",
+      "launchd_entry": "Datacron ne change rien lui-même. Enregistrez ceci sous ~/Library/LaunchAgents/datacron.backup.plist, puis lancez : launchctl load ~/Library/LaunchAgents/datacron.backup.plist",
       "suggestion": {
         "onedrive_company": "OneDrive d'entreprise",
         "onedrive_personal": "OneDrive personnel",
@@ -1008,6 +1013,8 @@
     "config_invalid_summary": "Échec du chargement de VAULT.yaml : {detail}",
     "config_invalid_fix": "Réparez .datacron/VAULT.yaml ou inspectez-le avec `datacron config get`.",
     "config_ok_summary": "VAULT.yaml chargé proprement.",
+    "read_only_line_summary": "{path} contient une ligne read_only, mais cette ligne ne protège rien : vos notes peuvent toujours être modifiées.",
+    "read_only_line_fix": "Pour tout mettre en lecture seule, définissez DATACRON_READ_ONLY=true, ou force_read_only: true dans policy.yaml. Sinon, retirez cette ligne.",
     "index_absent_summary": "L'index de recherche n'a pas encore été construit.",
     "index_absent_fix": "Lancez `datacron index` pour créer l'index FTS5.",
     "index_invalid_summary": "L'index de recherche n'a pas pu être lu : {detail}",
@@ -1126,6 +1133,7 @@
       "disabled_unsaved": "Indisponible : enregistrez d'abord les dossiers.",
       "locked_by_policy": "{label} (verrouillé par la politique)",
       "banner_read_only_configure": "Une exception : Configurer sur la page Clients MCP reste disponible, et laisse les assistants seulement capables de lire.",
+      "banner_read_only_ineffective": "Vos notes ne sont pas protégées contre les modifications : le fichier {path} contient une ligne read_only, mais cette ligne n'a aucun effet. Pour empêcher vos assistants d'écrire, allez sur la page Clients MCP, décochez la case qui les laisse écrire des notes, puis cliquez sur Configurer. Ce message disparaît quand la ligne read_only est retirée du fichier.",
       "panel_stopped": "Le panneau s'est arrêté. Rouvrez Datacron Companion (depuis le menu Démarrer sous Windows, ou avec la commande datacron companion) et utilisez la nouvelle fenêtre. Si une action était en cours, vérifiez son résultat dans cette nouvelle fenêtre.",
       "no_answer": "Le panneau ne répond plus.",
       "disconnected": "Déconnecté",
@@ -1467,6 +1475,7 @@
       "results_dropped_other": "{count} notes modifiées depuis l'indexation ont été écartées : mettez l'index à jour.",
       "results_unreadable_one": "{count} note verrouillée ou illisible a été laissée hors de la recherche.",
       "results_unreadable_other": "{count} notes verrouillées ou illisibles ont été laissées hors de la recherche.",
+      "results_incomplete": "Un de vos dossiers n'a pas pu être parcouru en entier : il manque peut-être des passages. Relancez la recherche dans un moment.",
       "preview_title": "Texte trouvé et son origine",
       "mode_label": "Mode de recherche",
       "preview_section": "Section",
@@ -1561,6 +1570,7 @@
       "check_title": "Vérification des liens",
       "output_hint": "Vérifiez les liens pour voir les liens cassés et les notes sans lien.",
       "compaction_hint": "Les notes restent dans leur dossier et leur texte ne change pas. Une note de synthèse mensuelle est écrite, et les notes archivées passent après les autres dans la recherche par mots. Lancez d'abord un aperçu.",
+      "compaction_index_behind": "Vos notes ont été mises à jour, mais pas l'index de recherche.",
       "orphan_hint": "Ce n'est pas une erreur.",
       "hub_counts": "liens vers elle : {incoming}, depuis elle : {outgoing}",
       "compaction_nothing": "Rien à archiver dans _memory/journal, le seul dossier examiné : ses notes de plus de {days} jours sont déjà archivées, ou il n'y en a pas.",
@@ -1568,6 +1578,9 @@
       "compact_planned_item_other": "{month} : {count} notes dans {path}",
       "compact_skipped_item": "{path} : {reason}",
       "orphan_journals": "Les notes de journal et les synthèses mensuelles ne sont pas comptées ici.",
+      "unreadable_one": "{count} note n'a pas pu être lue et n'est pas comptée ici.",
+      "unreadable_other": "{count} notes n'ont pas pu être lues et ne sont pas comptées ici.",
+      "identity_damaged": "Un fichier d'identifiants de notes ne peut pas être lu. L'index de recherche n'est pas en cause. Corrigez ou restaurez ce fichier, puis réessayez. {detail}",
       "broken_advice": "Pour réparer un lien cassé, corrigez le nom entre [[ et ]] dans la note qui le contient, ou créez la note qu'il nomme.",
       "reason_anchor": "son en-tête partage une même valeur entre plusieurs champs (ancre YAML), il ne peut donc pas être modifié sans risque.",
       "reason_duplicate": "son en-tête écrit plusieurs fois le même champ.",

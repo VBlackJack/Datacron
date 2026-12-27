@@ -253,8 +253,9 @@ are drawn by Datacron, not chosen.
   copies and the files taken out of a locked copy stay readable.
 - While a copy is being made, the files are first copied, then the archive is built, both unlocked,
   in folders named `datacron-backup-...` of the temporary folder of the computer, and removed at the
-  end. If the computer stops or the process is killed, they can stay there, to be deleted by hand,
-  until a later Datacron copy or backup, more than a day later, removes them.
+  end. If the computer stops, if the process is killed or if another program keeps one of them open,
+  they can stay there, to be deleted by hand, until a later Datacron copy or backup, or the opening of
+  the panel, more than a day later, removes them.
 
 The format can be opened without Datacron. It was tried here with the 7-Zip command line and the
 `tar` of Windows, on small files; the 7-Zip window, Keka and PeaZip were not tried.

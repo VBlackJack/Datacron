@@ -26,17 +26,20 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import errno
 import fnmatch
 import json
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 from asyncio.subprocess import PIPE, Process
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cache
 from pathlib import Path, PurePosixPath
@@ -96,10 +99,49 @@ _DOT_FOLDER_EXCLUSION_GLOB: Final[str] = "!.*/"
 # ends in the fallback's own timeout error, which names the remedies.
 _MIN_FALLBACK_BUDGET_SECONDS: Final[float] = 0.001
 _STDERR_TRUNCATION_MARKER: Final[str] = "\n... (ripgrep diagnostics truncated)"
+# A traversal diagnostic that names what it failed on: "rg: <path>: <reason> (os error N)".
+_PATH_DIAGNOSTIC_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"rg: (?P<body>\.[\\/].*: .*\(os error \d+\))"
+)
+# A name may hold this too, so it does not say by itself where the path ends.
+_DIAGNOSTIC_SEPARATOR: Final[str] = ": "
+# Operating system folders at the top of a drive or volume that no ordinary user can
+# read: reporting them would mark every search of such a root as incomplete.
+_SYSTEM_ROOT_FOLDERS: Final[frozenset[str]] = frozenset(
+    name.casefold() for name in ("System Volume Information", "$RECYCLE.BIN", "lost+found")
+)
+_MARKDOWN_SUFFIX: Final[str] = ".md"
 _FALLBACK_PATTERN_IDENTITY: Final[str] = "search_regex fallback pattern"
 _RISKY_REPETITION_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"\([^)]*(?:\||[+*])[^)]*\)(?:[+*]|\{)"
 )
+
+
+@dataclass
+class SearchGaps:
+    """What one search could not look at.
+
+    ``may_hold_notes`` answers whether a vault-relative folder can hold admitted
+    notes. ``unreadable_notes`` is a minimum, since the diagnostics are capped.
+    """
+
+    may_hold_notes: Callable[[str], bool]
+    unreadable_notes: set[str] = field(default_factory=set)
+    incomplete: bool = False
+
+
+_SEARCH_GAPS: ContextVar[SearchGaps | None] = ContextVar("datacron_search_gaps", default=None)
+
+
+@contextlib.contextmanager
+def collect_search_gaps(may_hold_notes: Callable[[str], bool]) -> Iterator[SearchGaps]:
+    """Collect what the searches run inside this scope could not look at."""
+    gaps = SearchGaps(may_hold_notes)
+    token = _SEARCH_GAPS.set(gaps)
+    try:
+        yield gaps
+    finally:
+        _SEARCH_GAPS.reset(token)
 
 
 class RipgrepError(RuntimeError):
@@ -149,6 +191,22 @@ def matches_vault_glob(rel_path: str, glob: str) -> bool:
         return i < len(path) and fnmatch.fnmatchcase(path[i], parts[j]) and match(i + 1, j + 1)
 
     return match(0, 0)
+
+
+def _glob_reaches_folder(folder: str, glob: str) -> bool:
+    """Return whether ``matches_vault_glob`` could accept a path under ``folder``."""
+    parts = glob.removeprefix("./").removeprefix("/").split("/")
+    if len(parts) == 1:
+        return True  # It selects by file name, at any depth.
+    names = folder.split("/")
+    for index, name in enumerate(names):
+        if index >= len(parts):
+            return False
+        if parts[index] == "**":
+            return True
+        if not fnmatch.fnmatchcase(name, parts[index]):
+            return False
+    return len(parts) > len(names)
 
 
 def _now() -> float:
@@ -324,6 +382,9 @@ class RipgrepWrapper:
         if last_error is not None:
             if not combined:
                 raise last_error
+            gaps = _SEARCH_GAPS.get()
+            if gaps is not None:
+                gaps.incomplete = True
             # The caller receives what the other roots found; the log says the answer
             # is partial, since the result list itself has no place to carry that.
             _LOGGER.warning(
@@ -437,10 +498,102 @@ async def _search_single_root(
             proc.returncode,
             stderr.strip() or "(no stderr)",
         )
+        paths = _diagnostic_paths(stderr, root_dir)
+        if paths is not None:
+            # Every failure names its path, so the root itself was searched.
+            _record_gaps(
+                paths,
+                root_dir=root_dir,
+                prefix=prefix,
+                glob=glob,
+                admit=admit,
+                shadowed_prefixes=shadowed_prefixes,
+            )
+            return results
         if results:
+            gaps = _SEARCH_GAPS.get()
+            if gaps is not None:
+                gaps.incomplete = True
             return results
         raise RipgrepError(proc.returncode, stderr)
     return results
+
+
+def _diagnostic_paths(stderr: str, root_dir: Path) -> list[str] | None:
+    """Return the root-relative paths ripgrep failed on, or None if a line names none."""
+    lines = stderr.removesuffix(_STDERR_TRUNCATION_MARKER).split("\n")
+    if stderr.endswith(_STDERR_TRUNCATION_MARKER):
+        lines = lines[:-1]  # The cap cut the last line short.
+    paths: list[str] = []
+    for line in filter(str.strip, lines):
+        found = _PATH_DIAGNOSTIC_PATTERN.fullmatch(line.strip())
+        if found is None:
+            return None
+        rel_path = PurePosixPath(*Path(_failed_path(found["body"], root_dir)).parts).as_posix()
+        if rel_path == ".":
+            return None  # The root itself could not be read.
+        paths.append(rel_path)
+    return paths or None
+
+
+def _failed_path(body: str, root_dir: Path) -> str:
+    """Cut the path off a diagnostic: the longest prefix that exists, else the shortest."""
+    ends = [found.start() for found in re.finditer(_DIAGNOSTIC_SEPARATOR, body)]
+    return next(
+        (body[:end] for end in reversed(ends) if os.path.lexists(root_dir / body[:end])),
+        body[: ends[0]],
+    )
+
+
+def _is_absent(path: Path) -> bool:
+    """Return True only when nothing is there; a refused look is not an absence."""
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _record_gaps(
+    paths: list[str],
+    *,
+    root_dir: Path,
+    prefix: str | None,
+    glob: str | None,
+    admit: Callable[[str], bool] | None,
+    shadowed_prefixes: tuple[str, ...],
+) -> None:
+    """Note which unreadable paths hide something this search would have served."""
+    gaps = _SEARCH_GAPS.get()
+    if gaps is None:
+        return
+    for path in paths:
+        if prefix is None and _is_shadowed_by_extra_roots(path, shadowed_prefixes):
+            continue
+        if path.split("/", 1)[0].casefold() in _SYSTEM_ROOT_FOLDERS or _is_absent(root_dir / path):
+            continue
+        rel_path = path if prefix is None else f"{prefix}/{path}"
+        # Not Path.is_dir: since Python 3.12 it answers False for a refused path.
+        try:
+            is_folder = stat.S_ISDIR(os.stat(root_dir / path).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            is_folder = False
+        except OSError as exc:
+            # A loop of links is not a folder; any other refusal may hide one.
+            is_folder = exc.errno != errno.ELOOP
+        if path.casefold().endswith(_MARKDOWN_SUFFIX) and not is_folder:
+            if (glob is None or matches_vault_glob(rel_path, glob)) and (
+                admit is None or admit(rel_path)
+            ):
+                gaps.unreadable_notes.add(rel_path)
+        elif (
+            is_folder
+            and (glob is None or _glob_reaches_folder(rel_path, glob))
+            and gaps.may_hold_notes(rel_path)
+        ):
+            gaps.incomplete = True
 
 
 async def _finalize_ripgrep_process(proc: Process, *, killed_for_limit: bool) -> None:

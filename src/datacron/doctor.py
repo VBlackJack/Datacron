@@ -26,6 +26,7 @@ import shutil
 import sqlite3
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +39,11 @@ from datacron import __version__
 from datacron.backup import BackupError, printable
 from datacron.backup.status import describe_emptied, describe_last_error
 from datacron.backup_health import configure_command, find_profile, read_backup_health
+from datacron.config_contract import (
+    VaultConfigSnapshot,
+    holds_ineffective_read_only,
+    read_vault_config_snapshot,
+)
 from datacron.core.config import (
     DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
     SIDECAR_DIR_NAME,
@@ -74,6 +80,7 @@ from datacron.core.runbook_scope import (
     runbook_vault_folder,
 )
 from datacron.core.security import SecretRedactor
+from datacron.core.sqlite_uri import read_only_uri
 from datacron.core.vault import build_configured_reader
 from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.fts5_store import SQLiteFTS5Store, is_index_busy, is_index_unreadable
@@ -95,6 +102,7 @@ __all__ = [
     "DoctorStatus",
     "build_support_bundle",
     "build_support_bundle_async",
+    "ineffective_read_only_line",
     "run_doctor",
     "run_doctor_async",
 ]
@@ -309,6 +317,68 @@ def _check_vault_config(
     )
 
 
+def ineffective_read_only_line(
+    vault_root: Path, settings: Settings, *, snapshot: VaultConfigSnapshot | None = None
+) -> Path | None:
+    """Name the VAULT.yaml of either vault that holds a ``read_only`` line doing nothing.
+
+    No such line makes Datacron read-only, so the caller asks only when no real switch is on.
+    ``snapshot`` is the file of the memory vault when the caller has already read it.
+    """
+    if snapshot is None:
+        # A file that cannot be read is reported by the configuration check itself.
+        with suppress(OSError):
+            snapshot = read_vault_config_snapshot(vault_root, settings=settings)
+    if snapshot is not None and holds_ineffective_read_only(snapshot.values):
+        return Path(snapshot.config_path)
+    if effective_memory_root(vault_root, settings=settings) is None:
+        return None
+    # The file of the documentation vault is not read by the server, but a person writes it:
+    # nothing in it may stop the caller.
+    with suppress(OSError, ValueError, RecursionError):
+        documentation = read_vault_config_snapshot(
+            vault_root, settings=settings.model_copy(update={"memory_root": None})
+        )
+        if holds_ineffective_read_only(documentation.values):
+            return Path(documentation.config_path)
+    return None
+
+
+def _really_read_only(settings: Settings) -> bool:
+    if settings.read_only:
+        return True
+    try:
+        _, policy = load_system_policy()
+    except SystemPolicyError:
+        return False
+    return policy is not None and policy.force_read_only
+
+
+def _flag_read_only_line(
+    check: DoctorCheck, vault_root: Path, settings: Settings, *, locale: str
+) -> DoctorCheck:
+    """Turn the configuration check into a warning when a line promises a protection."""
+    # An invalid file is the more urgent answer and stays.
+    if check.status == "error" or _really_read_only(settings):
+        return check
+    path = ineffective_read_only_line(vault_root, settings)
+    if path is None:
+        return check
+    summary = t("doctor_check.read_only_line_summary", locale=locale, path=path)
+    remediation = t("doctor_check.read_only_line_fix", locale=locale)
+    if check.status == "warn":
+        # The warning already there stays true: these sentences come after it.
+        summary = f"{check.summary} {summary}"
+        remediation = " ".join(part for part in (check.remediation, remediation) if part)
+    return replace(
+        check,
+        status="warn",
+        summary=summary,
+        remediation=remediation,
+        details={**check.details, "ineffective_read_only": str(path)},
+    )
+
+
 async def _read_index_count(db_path: Path) -> int:
     store = SQLiteFTS5Store()
     await store.open(db_path, read_only=True)
@@ -367,7 +437,7 @@ def quick_check_index(db_path: Path, *, thorough: bool = False) -> str | None:
     cost most of the time: ``thorough`` reads them too, for a diagnosis.
     """
     connection = sqlite3.connect(
-        f"{db_path.resolve().as_uri()}?mode=ro",
+        read_only_uri(db_path.resolve()),
         uri=True,
         timeout=DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
     )
@@ -1684,6 +1754,9 @@ async def run_doctor_async(
     )
     cfg_check, loaded_config = _check_vault_config(
         resolved_vault, check_settings, locale=active_locale
+    )
+    cfg_check = _flag_read_only_line(
+        cfg_check, resolved_vault, check_settings, locale=active_locale
     )
     index_check = await _check_search_index(resolved_vault, check_settings, locale=active_locale)
     write_check = await asyncio.to_thread(

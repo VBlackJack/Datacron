@@ -33,8 +33,8 @@ import typer
 from datacron.backup import (
     BackupError,
     Notice,
-    powershell_quoted,
     printable,
+    shell_quoted,
     shows_as_is,
 )
 from datacron.backup import schedule as scheduler
@@ -524,13 +524,15 @@ def _write_folders(result: ImportResult) -> list[Path]:
 
 def _setup_command(result: ImportResult, client: str) -> tuple[str, list[Path]]:
     """Return the setup command for the restored vault, and what it cannot express."""
-    parts = ["datacron", "setup", "--vault", powershell_quoted(result.vault_root)]
-    if result.memory_root is not None:
-        parts += ["--memory-vault", powershell_quoted(result.memory_root)]
-    parts.append("--enable-write")
     runbooks = _runbooks(result)
+    folders = [result.vault_root, result.memory_root, runbooks]
+    quoted = iter(shell_quoted([folder for folder in folders if folder is not None]))
+    parts = ["datacron", "setup", "--vault", next(quoted)]
+    if result.memory_root is not None:
+        parts += ["--memory-vault", next(quoted)]
+    parts.append("--enable-write")
     if runbooks is not None:
-        parts += ["--runbook-vault", powershell_quoted(runbooks)]
+        parts += ["--runbook-vault", next(quoted)]
     parts += ["--client", client, "--scope", _PRINTED_SCOPE, "--yes"]
     defaults = set(default_write_paths(result.vault_root, result.memory_root))
     others = [folder for folder in _write_folders(result) if folder not in defaults]

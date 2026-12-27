@@ -139,8 +139,8 @@ runbooks:
   templates:
     infra: {...}          # shared by every domain
   domains:
-    work:                 # <vault>/CPDC/<name>-runbook/
-      root: CPDC
+    work:                 # <vault>/CORP/<name>-runbook/
+      root: CORP
       directory_naming: "{slug}-runbook"
     personal:             # <vault>/projects/<name>/, no suffix, explicit list
       root: projects
@@ -163,7 +163,7 @@ cannot have an `assignments` entry, since assignment keys are slugs; it uses the
 `default_template`.
 
 A domain declares **exactly one** of `directory_naming` and `members`: there is no
-"every child folder" mode, so a sibling folder such as `projects/skills-rework` is never a
+"every child folder" mode, so a sibling folder such as `projects/tools-draft` is never a
 runbook, never writable and never found by a capture. When `domains` is present, the
 top-level `directory_naming`, `default_template`, `assignments` and `protected_paths` must
 not be set; mixing them is refused at startup.

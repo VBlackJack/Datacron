@@ -67,7 +67,7 @@ _TEMPLATE: dict[str, Any] = {
     "routing": {"error_fix": "troubleshooting", "server": "variables"},
 }
 _DOMAINS: dict[str, Any] = {
-    "work": {"root": "CPDC", "directory_naming": "{slug}-runbook"},
+    "work": {"root": "CORP", "directory_naming": "{slug}-runbook"},
     "personal": {"root": "projects", "members": ["datacron", "heimdall"]},
 }
 _TROUBLESHOOTING = "# Troubleshooting\n\nState: written.\n"
@@ -81,9 +81,9 @@ def _put(vault: Path, rel_path: str, text: str) -> None:
 
 
 def _layout(vault: Path) -> None:
-    _put(vault, "CPDC/mail-runbook/50-troubleshooting.md", _TROUBLESHOOTING)
+    _put(vault, "CORP/mail-runbook/50-troubleshooting.md", _TROUBLESHOOTING)
     _put(vault, "projects/datacron/50-troubleshooting.md", _TROUBLESHOOTING)
-    _put(vault, "projects/skills-rework/notes.md", "# Not a runbook\n")
+    _put(vault, "projects/tools-draft/notes.md", "# Not a runbook\n")
     (vault / "_memory").mkdir(exist_ok=True)
 
 
@@ -160,8 +160,8 @@ async def test_a_unique_match_in_one_domain_is_used_without_naming_the_domain(
 
     assert receipt["written"] is True, receipt
     assert receipt["domain"] == "work"
-    assert receipt["runbook"] == "CPDC/mail-runbook"
-    assert "Queue stalls" in _read(app, "CPDC/mail-runbook/50-troubleshooting.md")
+    assert receipt["runbook"] == "CORP/mail-runbook"
+    assert "Queue stalls" in _read(app, "CORP/mail-runbook/50-troubleshooting.md")
 
 
 async def test_a_member_runbook_is_found_by_its_name(app: DatacronApp) -> None:
@@ -175,41 +175,41 @@ async def test_a_member_runbook_is_found_by_its_name(app: DatacronApp) -> None:
 async def test_a_non_member_sibling_never_counts_as_an_existing_runbook(
     app: DatacronApp,
 ) -> None:
-    receipt = await _capture(app, "skills-rework")
+    receipt = await _capture(app, "tools-draft")
 
     assert "names no existing runbook" in _message(receipt), receipt
-    assert "skills-rework" not in _message(receipt).split("runbooks:")[1]
-    assert _read(app, "projects/skills-rework/notes.md") == "# Not a runbook\n"
+    assert "tools-draft" not in _message(receipt).split("runbooks:")[1]
+    assert _read(app, "projects/tools-draft/notes.md") == "# Not a runbook\n"
 
 
 async def test_a_runbook_found_in_several_domains_is_refused_with_domain_candidates(
     app: DatacronApp,
 ) -> None:
-    _put(app.vault_root, "CPDC/datacron-runbook/50-troubleshooting.md", _TROUBLESHOOTING)
+    _put(app.vault_root, "CORP/datacron-runbook/50-troubleshooting.md", _TROUBLESHOOTING)
 
     receipt = await _capture(app, "datacron")
 
     assert "several domains" in _message(receipt), receipt
-    assert "work:CPDC/datacron-runbook" in _message(receipt)
+    assert "work:CORP/datacron-runbook" in _message(receipt)
     assert "personal:projects/datacron" in _message(receipt)
     assert "Queue stalls" not in _read(app, "projects/datacron/50-troubleshooting.md")
 
 
 async def test_an_explicit_domain_resolves_the_ambiguity(app: DatacronApp) -> None:
-    _put(app.vault_root, "CPDC/datacron-runbook/50-troubleshooting.md", _TROUBLESHOOTING)
+    _put(app.vault_root, "CORP/datacron-runbook/50-troubleshooting.md", _TROUBLESHOOTING)
 
     receipt = await _capture(app, "datacron", domain="personal")
 
     assert receipt["written"] is True, receipt
     assert receipt["domain"] == "personal"
-    assert "Queue stalls" not in _read(app, "CPDC/datacron-runbook/50-troubleshooting.md")
+    assert "Queue stalls" not in _read(app, "CORP/datacron-runbook/50-troubleshooting.md")
 
 
 async def test_an_explicit_domain_searches_only_that_domain(app: DatacronApp) -> None:
     receipt = await _capture(app, "mail", domain="personal")
 
     assert "names no existing runbook" in _message(receipt), receipt
-    assert "Queue stalls" not in _read(app, "CPDC/mail-runbook/50-troubleshooting.md")
+    assert "Queue stalls" not in _read(app, "CORP/mail-runbook/50-troubleshooting.md")
 
 
 async def test_an_unknown_domain_is_refused_listing_the_domains(app: DatacronApp) -> None:
@@ -226,7 +226,7 @@ async def test_creation_without_a_domain_is_refused_when_there_are_several(
     receipt = await _capture(app, "billing", create_runbook=True)
 
     assert "domain set to one of" in _message(receipt), receipt
-    assert not (app.vault_root / "CPDC" / "billing-runbook").exists()
+    assert not (app.vault_root / "CORP" / "billing-runbook").exists()
     assert not (app.vault_root / "projects" / "billing").exists()
 
 
@@ -246,9 +246,9 @@ async def test_a_naming_domain_creates_a_runbook_when_the_domain_is_named(
     receipt = await _capture(app, "billing", create_runbook=True, domain="work")
 
     assert receipt["written"] is True, receipt
-    assert receipt["runbook"] == "CPDC/billing-runbook"
+    assert receipt["runbook"] == "CORP/billing-runbook"
     assert receipt["runbook_created"] is True
-    assert (app.vault_root / "CPDC/billing-runbook/README.md").is_file()
+    assert (app.vault_root / "CORP/billing-runbook/README.md").is_file()
 
 
 async def test_a_members_domain_creates_only_a_listed_absent_name(app: DatacronApp) -> None:
@@ -273,11 +273,11 @@ async def test_a_members_domain_refuses_an_unlisted_name_and_points_at_the_confi
 async def test_a_members_domain_never_creates_over_a_non_member_folder(
     app: DatacronApp,
 ) -> None:
-    receipt = await _capture(app, "projects/skills-rework", create_runbook=True, domain="personal")
+    receipt = await _capture(app, "projects/tools-draft", create_runbook=True, domain="personal")
 
     assert "members" in _message(receipt), receipt
-    assert _read(app, "projects/skills-rework/notes.md") == "# Not a runbook\n"
-    assert not (app.vault_root / "projects/skills-rework/README.md").exists()
+    assert _read(app, "projects/tools-draft/notes.md") == "# Not a runbook\n"
+    assert not (app.vault_root / "projects/tools-draft/README.md").exists()
 
 
 async def test_a_folder_path_subject_works_inside_a_domain(app: DatacronApp) -> None:
@@ -354,7 +354,7 @@ async def test_each_domain_has_its_own_writer_confined_to_its_root(app: Datacron
     personal = app.runbook_domains["personal"]
 
     assert work.writer is not personal.writer
-    assert work.root.path == (app.vault_root / "CPDC").resolve()
+    assert work.root.path == (app.vault_root / "CORP").resolve()
     assert personal.root.path == (app.vault_root / "projects").resolve()
     with pytest.raises(PathConfinementError):
         await work.writer.write_note_atomic("projects/datacron/leak.md", "# x\n", overwrite=False)
@@ -379,12 +379,12 @@ async def test_the_tool_exposes_the_domain_argument_and_the_texts_explain_it(
     "domains",
     [
         {
-            "work": {"root": "CPDC", "directory_naming": "{slug}-runbook"},
-            "again": {"root": "CPDC", "members": ["a"]},
+            "work": {"root": "CORP", "directory_naming": "{slug}-runbook"},
+            "again": {"root": "CORP", "members": ["a"]},
         },
         {
-            "work": {"root": "CPDC", "directory_naming": "{slug}-runbook"},
-            "inner": {"root": "CPDC/mail-runbook", "members": ["a"]},
+            "work": {"root": "CORP", "directory_naming": "{slug}-runbook"},
+            "inner": {"root": "CORP/mail-runbook", "members": ["a"]},
         },
         {"ghost": {"root": "no-such-folder", "members": ["a"]}},
         {"git": {"root": ".git", "members": ["a"]}},
@@ -430,7 +430,7 @@ async def test_the_policy_drops_only_the_domain_outside_its_allowed_roots(
     _layout(vault)
     policy = tmp_path / "policy.yaml"
     policy.write_text(
-        f"policy_version: 1\nallowed_write_roots:\n  - {vault / 'CPDC'}\n  - {vault / '_memory'}\n",
+        f"policy_version: 1\nallowed_write_roots:\n  - {vault / 'CORP'}\n  - {vault / '_memory'}\n",
         encoding="utf-8",
     )
     monkeypatch.setenv(ENV_POLICY_FILE, str(policy))
@@ -612,8 +612,8 @@ async def test_doctor_reports_a_misconfigured_domain(tmp_path: Path) -> None:
     _write_config(
         vault,
         {
-            "work": {"root": "CPDC", "directory_naming": "{slug}-runbook"},
-            "inner": {"root": "CPDC/mail-runbook", "members": ["a"]},
+            "work": {"root": "CORP", "directory_naming": "{slug}-runbook"},
+            "inner": {"root": "CORP/mail-runbook", "members": ["a"]},
         },
     )
 
@@ -671,7 +671,7 @@ async def test_a_domain_containing_an_allowed_root_is_dropped_and_the_others_sta
     vault = tmp_path / "vault"
     vault.mkdir()
     _layout(vault)
-    _policy(tmp_path, monkeypatch, [vault / "projects", vault / "CPDC" / "mail-runbook"])
+    _policy(tmp_path, monkeypatch, [vault / "projects", vault / "CORP" / "mail-runbook"])
     try:
         async for governed in _open(vault, layout=False):
             assert set(governed.runbook_domains) == {"personal"}
@@ -687,7 +687,7 @@ async def test_a_configured_vault_dropped_by_policy_does_not_fall_back_with_doma
     vault.mkdir()
     _layout(vault)
     # The default vault _runbooks holds the domain roots, so a fallback would find them.
-    _put(vault, "_runbooks/CPDC/mail-runbook/50-troubleshooting.md", _TROUBLESHOOTING)
+    _put(vault, "_runbooks/CORP/mail-runbook/50-troubleshooting.md", _TROUBLESHOOTING)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     _policy(tmp_path, monkeypatch, [elsewhere])

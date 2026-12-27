@@ -1343,8 +1343,8 @@ def test_the_card_gives_the_whole_command_for_the_own_notes(vaults: Vaults, tmp_
     command = _view(vaults, tmp_path)["docs_command"]
 
     assert command == (
-        f"datacron backup configure --vault '{vaults.vault}' "
-        f"--memory-vault '{vaults.base}' --include-docs"
+        f'datacron backup configure --vault "{vaults.vault}" '
+        f'--memory-vault "{vaults.base}" --include-docs'
     )
 
 

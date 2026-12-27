@@ -270,7 +270,7 @@ def test_the_companion_state_describes_the_backup(
     assert view["state"] == state
     if state in {"none", "unreadable"}:
         assert view["command"] == (
-            f"datacron backup configure --vault '{vaults.vault}' --memory-vault '{vaults.base}'"
+            f'datacron backup configure --vault "{vaults.vault}" --memory-vault "{vaults.base}"'
         )
     else:
         assert "command" not in view
@@ -741,7 +741,8 @@ def test_the_companion_and_the_command_line_bind_the_same_settings(
 def test_a_support_bundle_names_no_folder_in_the_configure_command(vaults: Vaults) -> None:
     bundle = json.dumps(build_support_bundle(vaults.vault, settings=vaults.settings, clients=[]))
 
-    assert "backup configure --vault '<vault>' --memory-vault '<memory>'" in bundle
+    command = 'backup configure --vault "<vault>" --memory-vault "<memory>"'
+    assert json.dumps(command)[1:-1] in bundle
 
 
 def test_health_and_session_context_say_the_memory_vault_changed(

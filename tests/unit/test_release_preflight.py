@@ -174,6 +174,9 @@ def release_repo(tmp_path: Path) -> _ReleaseRepo:
     )
     (root / "pyproject.toml").write_bytes(_PROJECT_CONFIG)
     (root / "README.md").write_text("Datacron\n", encoding="utf-8", newline="\n")
+    (root / "CHANGELOG.md").write_text(
+        f"## [{_VERSION}]\n\n- Notes.\n", encoding="utf-8", newline="\n"
+    )
     _git(root, "add", ".")
     _git(root, "commit", "-m", "test: initialize release repository")
     _git(root, "remote", "add", "origin", str(remote))

@@ -44,6 +44,7 @@ from datacron.core.config import (
 from datacron.core.hashing import sha256_bytes
 from datacron.core.link_guards import assert_unlinked_host_path
 from datacron.core.logger import get_logger
+from datacron.core.paths import openable_path, strip_prefix_from_error
 
 __all__ = [
     "IDENTITY_LOCK_KEY",
@@ -171,6 +172,17 @@ def is_os_metadata_file(path: Path) -> bool:
     return True
 
 
+@contextmanager
+def _errors_name_plain_paths() -> Iterator[None]:
+    """Keep the extended-length prefix of a temporary file out of a raised error."""
+    try:
+        yield
+    except OSError as exc:
+        strip_prefix_from_error(exc)
+        raise
+
+
+@_errors_name_plain_paths()
 def atomic_durable_write(
     path: Path,
     data: bytes,
@@ -185,7 +197,7 @@ def atomic_durable_write(
     A target-file fsync is the logged degraded fallback for filesystems that reject
     directory flushing.
     """
-    temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    temp_path = _temporary_sibling(path)
     _inject(fault_injector, "before_temp_open")
     try:
         with temp_path.open("xb") as temp_file:
@@ -212,6 +224,7 @@ def atomic_durable_write(
     return sha256_bytes(data)
 
 
+@_errors_name_plain_paths()
 def atomic_durable_create(path: Path, data: bytes) -> str:
     """Atomically publish ``data`` at ``path`` only if nothing is there.
 
@@ -222,7 +235,7 @@ def atomic_durable_create(path: Path, data: bytes) -> str:
     Raises:
         FileExistsError: If ``path`` already exists.
     """
-    temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    temp_path = _temporary_sibling(path)
     try:
         with temp_path.open("xb") as temp_file:
             temp_file.write(data)
@@ -237,6 +250,16 @@ def atomic_durable_create(path: Path, data: bytes) -> str:
     finally:
         temp_path.unlink(missing_ok=True)
     return sha256_bytes(data)
+
+
+def _temporary_sibling(path: Path) -> Path:
+    """Name the temporary file of ``path``, in a form that opens whatever its length.
+
+    Its name is longer than the target's, so it can pass the Windows limit when the
+    target does not. The target itself stays plain: a path the readers cannot open
+    must still be refused.
+    """
+    return openable_path(path.with_name(f".{path.name}.{uuid4().hex}.tmp"))
 
 
 def _copy_permission_bits(original: Path, replacement: Path) -> None:

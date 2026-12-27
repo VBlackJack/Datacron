@@ -26,7 +26,8 @@
 .PARAMETER OutputDir
     Directory that receives the built executable. Defaults to `dist`.
 .PARAMETER Clean
-    Remove previous build and output artifacts before building.
+    Remove the previous build work folder and built program before building.
+    Other files in the output directory stay.
 .EXAMPLE
     ./scripts/build_installer.ps1 -Clean
 #>
@@ -88,10 +89,11 @@ try {
     }
 
     if ($Clean) {
-        foreach ($path in @($WorkPath, $DistPath)) {
-            if ((Test-Path $path) -and $PSCmdlet.ShouldProcess($path, "Remove")) {
+        # Only what this script builds: the output folder is whatever the caller named.
+        foreach ($path in @($WorkPath, (Join-Path $DistPath "$ExeName.exe"))) {
+            if ((Test-Path -LiteralPath $path) -and $PSCmdlet.ShouldProcess($path, "Remove")) {
                 Write-Verbose "Removing $path"
-                Remove-Item $path -Recurse -Force
+                Remove-Item -LiteralPath $path -Recurse -Force
             }
         }
     }

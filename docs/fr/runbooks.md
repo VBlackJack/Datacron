@@ -142,8 +142,8 @@ runbooks:
   templates:
     infra: {...}          # partagé par tous les domaines
   domains:
-    work:                 # <vault>/CPDC/<nom>-runbook/
-      root: CPDC
+    work:                 # <vault>/CORP/<nom>-runbook/
+      root: CORP
       directory_naming: "{slug}-runbook"
     personal:             # <vault>/projects/<nom>/, sans suffixe, liste explicite
       root: projects
@@ -166,7 +166,7 @@ simple, et ne peut pas avoir d'entrée dans `assignments`, car les clés d'affec
 slugs ; il utilise le `default_template` du domaine.
 
 Un domaine déclare **exactement une** des clés `directory_naming` et `members` : il n'existe pas
-de mode "tous les sous-dossiers", donc un dossier voisin comme `projects/skills-rework` n'est
+de mode "tous les sous-dossiers", donc un dossier voisin comme `projects/tools-draft` n'est
 jamais un runbook, jamais inscriptible et jamais trouvé par une capture. Quand `domains` est
 présent, les clés de premier niveau `directory_naming`, `default_template`, `assignments` et
 `protected_paths` ne doivent pas être définies ; le mélange est refusé au démarrage.

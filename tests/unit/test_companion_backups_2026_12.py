@@ -164,7 +164,7 @@ def test_the_list_says_size_completeness_and_presence(machine: _Machine) -> None
         (_OLD, 1_500_000, True, False, "missing"),
     ]
     assert view["restore"] == {
-        "archive": f"'{machine.local / _FULL}'",
+        "archive": f'"{machine.local / _FULL}"',
         "separate_memory": False,
     }
 
@@ -613,7 +613,7 @@ const rows = (count) => Array.from({ length: count }, (_, index) => ({
   size: 2500000, complete: index !== 0, problems: index ? 0 : 1, failed_check: false,
   only_local: false, history: true, presence: index ? "present" : "unknown" }));
 const listed = (count) => ({ state: "listed", last: "a0.zip", rows: rows(count),
-  restore: { archive: "'D:/copies/a0.zip'", separate_memory: true } });
+  restore: { archive: '"D:/copies/a0.zip"', separate_memory: true } });
 const items = () => byId("backup-list-rows").children[0].children;
 // The page sets a line with options in pieces; the fake page joins pieces by a newline.
 const line = (id) => byId(id).children.map((piece) => piece.textContent).join("");
@@ -662,8 +662,8 @@ out.none = byId("row-backup-list").hidden;
     assert out["all"] == [7, True, 1]
     assert out["refreshed"] == 2
     assert out["command"] == (
-        "datacron import 'D:/copies/a0.zip' --vault 'EMPTY-FOLDER' "
-        "--memory-vault 'EMPTY-MEMORY-FOLDER' --dry-run"
+        'datacron import "D:/copies/a0.zip" --vault "EMPTY-FOLDER" '
+        '--memory-vault "EMPTY-MEMORY-FOLDER" --dry-run'
     )
     assert out["closed"] == [True, 2]
     assert out["none"] is True

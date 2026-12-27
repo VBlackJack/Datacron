@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -76,6 +77,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DEFAULT_COMPACTION_DAYS",
     "CompactionCandidate",
+    "CompactionIndexError",
     "MemoryCompactionReport",
     "MonthlyDigestSummary",
     "ReadOnlyModeError",
@@ -637,6 +639,15 @@ def _partition_markable(
     return markable, skipped
 
 
+class CompactionIndexError(Exception):
+    """The notes were archived, but the search index could not be brought up to date."""
+
+    def __init__(self, report: MemoryCompactionReport, cause: sqlite3.Error) -> None:
+        super().__init__(str(cause))
+        self.report = report
+        self.cause = cause
+
+
 class _DigestLostTextError(Exception):
     """The digest on disk no longer holds the text of the note about to be marked."""
 
@@ -975,8 +986,7 @@ async def compact_vault_memory(
         archived.extend(marked)
         written_digests.append(_month_summary(bucket, marked))
 
-    await _reconcile_if_indexed(resolved_root, active_settings, reader, vault_cfg)
-    return MemoryCompactionReport(
+    report = MemoryCompactionReport(
         dry_run=False,
         older_than_days=older_than_days,
         cutoff_date=cutoff.isoformat(),
@@ -987,3 +997,9 @@ async def compact_vault_memory(
         superseded_notes=superseded_paths,
         skipped_notes=skipped_notes,
     )
+    try:
+        await _reconcile_if_indexed(resolved_root, active_settings, reader, vault_cfg)
+    except sqlite3.Error as exc:
+        # The notes are already written: the caller must still say what was done.
+        raise CompactionIndexError(report, exc) from exc
+    return report

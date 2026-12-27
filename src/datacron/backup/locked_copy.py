@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import IO, Final, cast
 from uuid import uuid4
 
-from datacron.backup import BackupError, destinations
+from datacron.backup import BackupError, destinations, make_private
 from datacron.backup import emergency as copying
 from datacron.backup.archive import (
     Manifest,
@@ -56,7 +56,6 @@ from datacron.core.config import Settings
 from datacron.core.durability import (
     atomic_durable_write,
     durable_flush_directory,
-    replace_with_windows_retry,
     with_windows_retry,
 )
 from datacron.core.hashing import sha256_bytes
@@ -654,12 +653,9 @@ def remember(memory_base: Path, result: LockedResult) -> None:
     try:
         path = _last_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        partial = path.with_name(f".{path.name}.{uuid4().hex}.partial")
-        try:
-            partial.write_text(json.dumps(held, indent=1), encoding="utf-8")
-            replace_with_windows_retry(partial, path)
-        finally:
-            with suppress(OSError):
-                partial.unlink(missing_ok=True)
+        created = not path.exists()
+        atomic_durable_write(path, json.dumps(held, indent=1).encode("utf-8"))
+        if created:
+            make_private(path)
     except OSError as exc:
         _LOGGER.warning("The last copy could not be remembered: %s", strip_prefix_from_error(exc))
