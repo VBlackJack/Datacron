@@ -173,6 +173,10 @@ class ProposalTokenUnavailableError(ValueError):
     code: Final[str] = "proposal_token_stale_or_unknown"
 
 
+class StaleProposalError(ValueError):
+    """Raised when the target note changed after the scan that issued the token."""
+
+
 class CandidateClass(StrEnum):
     """Conservative classification attached to every candidate."""
 
@@ -346,7 +350,10 @@ async def confirm_proposal(
 
     target_note = await _read_note(app, proposal.candidate.target.note_rel_path)
     if target_note.content_hash != proposal.candidate.expected_hash:
-        raise ValueError("stale proposal token (the target note changed); rerun scan")
+        raise StaleProposalError(
+            "stale proposal token (the target note changed); "
+            "run contradiction_scan(mode='scan') again"
+        )
 
     write_call = _write_call(target_note, proposal)
     verification_query = _verification_query(proposal.candidate.source.content)
@@ -637,7 +644,7 @@ async def _resolve_addressability(  # noqa: PLR0911 - guard clauses preserve ref
     try:
         target_note = await _cached_note(app, candidate.target.note_rel_path, note_cache)
         source_note = await _cached_note(app, candidate.source.note_rel_path, note_cache)
-    except (FileNotFoundError, ValueError):
+    except (OSError, ValueError):
         return replace(candidate, manual_action="A candidate note is unreadable; inspect manually.")
 
     if (

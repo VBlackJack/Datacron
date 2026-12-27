@@ -18,6 +18,7 @@ from __future__ import annotations
 import time
 from collections import Counter
 from dataclasses import dataclass
+from functools import cache
 from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -27,11 +28,19 @@ from datacron.core.hashing import HASH_HEX_LENGTH, hash_text
 from datacron.core.memory_protocol import FOLLOW_UP_MAX_RECORDS
 from datacron.core.paths import PathConfinementError
 from datacron.core.scope import NoteAdmissionError
-from datacron.mcp.tools.payloads import _error_response, _internal_error_response
+from datacron.mcp.tools.payloads import (
+    _audit,
+    _error_response,
+    _internal_error_response,
+    _journal_path_key,
+    _journal_path_matcher,
+)
 from datacron.mcp.tools.read import _ULID_PATTERN, _resolve_note
 from datacron.mcp.tools.session import rendered_size
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Collection
+
     from datacron.core.operation_log import OperationRecord
     from datacron.mcp.server import DatacronApp
 
@@ -65,9 +74,10 @@ class _Target:
 
     rel_path: str
     note_id: str | None
+    same_path: Callable[[str], bool]
 
     def matches(self, record: OperationRecord) -> bool:
-        return record.rel_path == self.rel_path or (
+        return self.same_path(record.rel_path) or (
             self.note_id is not None and record.note_id == self.note_id
         )
 
@@ -84,18 +94,34 @@ async def get_write_progress(app: DatacronApp, requests: list[WriteReference]) -
         targets = [await _resolve_target(app, request.note) for request in requests]
         records = await app.vault_writer.list_operations()
         indexed = await app.store.list_indexed_notes_with_mtime()
+        key = _journal_path_key(app)
+
+        @cache
+        def folded_index() -> dict[str, str]:
+            # Built once, and only when a reference is not spelled as the index has it.
+            folded: dict[str, str] = {}
+            for rel_path in indexed:
+                folded.setdefault(key(rel_path), rel_path)
+            return folded
+
+        def indexed_spelling(rel_path: str) -> str | None:
+            return folded_index().get(key(rel_path))
+
         items = []
         for ordinal, (request, target) in enumerate(zip(requests, targets, strict=True), 1):
+            key_hash = hash_text(request.request_id)
+            # The hash is compared first: matching a path costs far more, on the event loop.
             receipt = next(
                 (
                     r
                     for r in reversed(records)
-                    if target.matches(r)
-                    and r.parameters.get("request_key_hash") == hash_text(request.request_id)
+                    if r.parameters.get("request_key_hash") == key_hash and target.matches(r)
                 ),
                 None,
             )
-            item = await _inspect_target(app, target, request.expected_hash, receipt, indexed)
+            item = await _inspect_target(
+                app, target, request.expected_hash, receipt, indexed, indexed_spelling
+            )
             item["request_index"] = ordinal
             items.append(item)
         result = {
@@ -111,6 +137,7 @@ async def get_write_progress(app: DatacronApp, requests: list[WriteReference]) -
                 ValueError("output budget exceeded; submit fewer references"),
                 started,
             )
+        _audit("get_write_progress", started, total=len(items), counts=result["counts"])
         return result
     except (NoteAdmissionError, PathConfinementError) as exc:
         return _error_response("get_write_progress", _admission_error(exc), started)
@@ -138,7 +165,34 @@ async def _resolve_target(app: DatacronApp, reference: str) -> _Target:
             raise NoteAdmissionError(f"Note identity is not a live note: {reference!r}")
         note_id, rel_path = note.id, note.rel_path
     app.scope.authorize_note_rel_path(rel_path)
-    return _Target(rel_path=rel_path, note_id=note_id)
+    return _Target(
+        rel_path=rel_path, note_id=note_id, same_path=_journal_path_matcher(app, rel_path)
+    )
+
+
+def _journal_spelling(
+    target: _Target,
+    receipt: OperationRecord | None,
+    indexed: Collection[str],
+    indexed_spelling: Callable[[str], str | None] | None,
+) -> str:
+    """Return the spelling the index, else the receipt, holds for the target.
+
+    A resolved path may keep the case the caller typed, and a note without an id
+    takes one from its path, so the note is read under the spelling already known.
+    """
+    if target.rel_path in indexed:
+        return target.rel_path
+    if indexed_spelling is None:
+        # A single target: looking through the index once costs no more than folding it.
+        spelling = next(filter(target.same_path, indexed), None)
+    else:
+        spelling = indexed_spelling(target.rel_path)
+    if spelling is not None and target.same_path(spelling):
+        return spelling
+    if receipt and target.same_path(receipt.rel_path):
+        return receipt.rel_path
+    return target.rel_path
 
 
 async def _inspect_target(
@@ -147,12 +201,14 @@ async def _inspect_target(
     expected_hash: str | None,
     receipt: OperationRecord | None,
     indexed: dict[str, tuple[str, str, int | None]],
+    indexed_spelling: Callable[[str], str | None] | None = None,
 ) -> dict[str, Any]:
     item: dict[str, Any] = {"committed": True if receipt else None, "indexed": None}
     if receipt:
         item.update(operation_id=receipt.operation_id, committed_hash=receipt.after_hash)
     try:
-        note = await app.vault_reader.read_note(app.scope.authorize_note_rel_path(target.rel_path))
+        rel_path = _journal_spelling(target, receipt, indexed, indexed_spelling)
+        note = await app.vault_reader.read_note(app.scope.authorize_note_rel_path(rel_path))
     except (OSError, ValueError, NoteAdmissionError, PathConfinementError):
         # A target admitted a moment ago can vanish before it is read: report it, never fail.
         item.update(status="target_unavailable", next_action="inspect_target_before_retry")

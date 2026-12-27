@@ -367,7 +367,9 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
             "repair interval); a read-only server needs `datacron index`. Searches "
             "note bodies only: a match inside frontmatter is not returned. The pattern "
             "uses ripgrep syntax. limit_reached=true means further matches may exist; "
-            "narrow the pattern or glob. Without `rg` on PATH it "
+            "narrow the pattern or glob. skipped_unreadable_notes counts notes that "
+            "could not be opened; search_incomplete=true means part of the vault was "
+            "not searched. Without `rg` on PATH it "
             "falls back to scanning indexed chunk bodies with Python regex syntax, "
             "which is slower and sees only indexed content."
         ),

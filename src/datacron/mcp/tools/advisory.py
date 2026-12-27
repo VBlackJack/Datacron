@@ -100,6 +100,7 @@ async def _contradiction_scan_impl(
                 today=today,
             )
             if elicited is not None:
+                elicited = _settle_elicited(app, elicited, repair_skipped=bool(stale_index))
                 _audit(
                     "contradiction_scan",
                     started,
@@ -109,10 +110,8 @@ async def _contradiction_scan_impl(
                     writes="none",
                 )
                 if elicited.get("mode") == "confirm":
-                    if stale_index:
-                        elicited["index_repair_skipped"] = True
-                    return _within_budget(app, elicited)
-                payload["elicitation_action"] = elicited["elicitation_action"]
+                    return elicited
+                payload.update(elicited)
 
         _audit(
             "contradiction_scan",
@@ -177,8 +176,28 @@ async def _elicit_first_candidate(
         # candidate and every proposal token already computed, and the scan that
         # produced them re-walks every chunk and issues one search per section.
         # The scan survives; only the proposal is refused.
-        return {"elicitation_action": f"rejected: {exc}"}
+        return _rejected(exc)
+    # A note that changed since the scan stays an error: the scan's tokens are dead.
     return await confirm_proposal(app, proposal.token)
+
+
+def _settle_elicited(
+    app: DatacronApp, elicited: dict[str, Any], *, repair_skipped: bool
+) -> dict[str, Any]:
+    """Fit an elicited confirmation into the budget, or turn it into a refusal."""
+    if elicited.get("mode") != "confirm":
+        return elicited
+    if repair_skipped:
+        elicited["index_repair_skipped"] = True
+    try:
+        return _within_budget(app, elicited)
+    except ContradictionBudgetError as exc:
+        return _rejected(exc)
+
+
+def _rejected(exc: ValueError) -> dict[str, Any]:
+    """Describe an accepted form that could not be turned into a confirmation."""
+    return {"elicitation_action": "rejected", "elicitation_reason": str(exc)}
 
 
 class ContradictionBudgetError(ValueError):

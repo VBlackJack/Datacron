@@ -31,6 +31,7 @@ from datacron.mcp.tools.payloads import (
     _bounded_count,
     _error_response,
     _internal_error_response,
+    _journal_path_matcher,
     _redact_retrieval_text,
     _sanitize_retrieval_metadata,
 )
@@ -103,7 +104,10 @@ async def _get_note_history_impl(
         # and user name included.
         return _internal_error_response("get_note_history", started, note=cleaned_note)
     records = await asyncio.to_thread(_admitted_records, app, records)
-    matching = [record for record in records if cleaned_note in (record.rel_path, record.note_id)]
+    same_path = _journal_path_matcher(app, cleaned_note)
+    matching = [
+        record for record in records if record.note_id == cleaned_note or same_path(record.rel_path)
+    ]
     if request_id is not None:
         matching = [
             record
@@ -118,12 +122,13 @@ async def _get_note_history_impl(
     except Exception:
         return _internal_error_response("get_note_history", started, note=cleaned_note)
     lineage: frozenset[str] | None = None
-    if any(record.rel_path == cleaned_note for record in matching):
+    by_path = [record.rel_path for record in matching if same_path(record.rel_path)]
+    if by_path:
         # Queried by path: a restore point only counts for the note now at that path.
         # Rows stay listed, only the flag narrows, so the answer matches what a
         # revert would accept.
         try:
-            lineage = await app.vault_writer.revert_lineage_for(cleaned_note)
+            lineage = await app.vault_writer.revert_lineage_for(by_path[-1])
         except Exception:
             return _internal_error_response("get_note_history", started, note=cleaned_note)
     payload = {
@@ -172,6 +177,7 @@ async def _audit_query_impl(
     cleaned_tool = tool.strip() if tool else None
     cleaned_note = note.strip() if note else None
     matching: list[OperationRecord] = []
+    same_path = _journal_path_matcher(app, cleaned_note) if cleaned_note else None
     for record in records:
         timestamp = datetime.fromisoformat(record.timestamp).astimezone(UTC)
         if start_time is not None and timestamp < start_time:
@@ -180,7 +186,7 @@ async def _audit_query_impl(
             continue
         if cleaned_tool and record.tool != cleaned_tool:
             continue
-        if cleaned_note and cleaned_note not in {record.note_id, record.rel_path}:
+        if same_path and record.note_id != cleaned_note and not same_path(record.rel_path):
             continue
         matching.append(record)
     returned = matching[-bounded_limit:]

@@ -17,16 +17,23 @@ from __future__ import annotations
 
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import TOKEN_ESTIMATE_CHARS_PER_TOKEN
 from datacron.core.durability import RecoveryDeferredError
 from datacron.core.logger import get_logger
-from datacron.core.paths import effective_extra_read_vaults, note_source_vault
+from datacron.core.paths import (
+    effective_extra_read_vaults,
+    normalize_rel_path_key,
+    note_source_vault,
+)
+from datacron.core.scope import admits_note_path
 from datacron.core.vault_writer import VaultLockBusyError
 from datacron.mcp.bounds import bounded_count as _bounded_count
 from datacron.mcp.guidance import ERROR_ACTIONS
@@ -134,6 +141,31 @@ def _audit(tool: str, started: float, **fields: Any) -> None:
     duration_ms = (time.perf_counter() - started) * 1000.0
     rendered = " ".join(f"{key}={value!r}" for key, value in fields.items() if value is not None)
     _LOGGER.info("AUDIT tool=%s duration_ms=%.2f %s", tool, duration_ms, rendered)
+
+
+def _journal_path_key(app: DatacronApp) -> Callable[[str], str]:
+    """Return what two spellings of one note path have in common on this volume."""
+    fold_case = filesystem_folds_case(app.vault_root)
+
+    def key(rel_path: str) -> str:
+        collapsed = PurePosixPath(rel_path.replace("\\", "/")).as_posix()
+        return normalize_rel_path_key(collapsed, fold_case=fold_case)
+
+    return key
+
+
+def _journal_path_matcher(app: DatacronApp, reference: str) -> Callable[[str], bool]:
+    """Return a test for journal paths naming the note a client typed as ``reference``.
+
+    The reference is admitted exactly as typed before it is normalized: the key
+    drops outer slashes, which would otherwise turn an absolute or network path
+    into an accepted one. The note need not exist, since its records outlive it.
+    """
+    if not admits_note_path(app.scope, reference):
+        return lambda rel_path: rel_path == reference
+    key = _journal_path_key(app)
+    wanted = key(reference)
+    return lambda rel_path: key(rel_path) == wanted
 
 
 def _validate_frontmatter_filter(

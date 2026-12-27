@@ -312,6 +312,7 @@ ContradictionCandidateOutput = TypedDict(
 class ContradictionLimitsOutput(TypedDict):
     """Configured hard scan bounds."""
 
+    max_sections: int
     max_pairs: int
     max_candidates: int
     max_per_note_pair: int
@@ -383,7 +384,8 @@ class ContradictionScanOutput(TypedDict, total=False):
     deterministic_order: str | None
     index_repair: ReconcileStatsOutput | None
     index_repair_skipped: bool | None
-    elicitation_action: Literal["accept", "decline", "cancel"] | None
+    elicitation_action: Literal["accept", "decline", "cancel", "rejected"] | None
+    elicitation_reason: str | None
     confirmation: ContradictionConfirmationOutput | None
 
 
