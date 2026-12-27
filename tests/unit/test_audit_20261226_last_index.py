@@ -30,7 +30,7 @@ from typer.testing import CliRunner, Result
 from datacron import cli, memory_compaction
 from datacron.companion.api import run_companion_compaction
 from datacron.core.config import reset_settings_cache
-from datacron.core.paths import sidecar_index_db
+from datacron.core.paths import sidecar_index_db, sidecar_vault_config
 from datacron.i18n import t
 from datacron.indexing import fts5_store
 
@@ -161,6 +161,54 @@ def test_the_server_refuses_a_damaged_index_in_a_sentence(tmp_path: Path, progra
     assert done.stdout == ""
     assert "Traceback" not in done.stderr
     assert t("cli.index.damaged", locale="en") in done.stderr
+
+
+def _run_entry(environment: dict[str, str], directory: Path) -> subprocess.CompletedProcess[str]:
+    """Run ``datacron-mcp`` as its own process, so its exit code is the real one."""
+    return subprocess.run(
+        [sys.executable, "-c", _ENTRY],
+        cwd=directory,
+        env={**environment, "DATACRON_LANG": "en", "PYTHONIOENCODING": "utf-8"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=_SERVER_TIMEOUT_SECONDS,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    ['key: "hunter2-do-not-show\n', "vault_id: [hunter2-do-not-show]\n"],
+    ids=["scanner", "schema"],
+)
+def test_the_server_entry_refuses_a_damaged_vault_yaml_in_a_sentence(
+    tmp_path: Path, content: str
+) -> None:
+    vault = _indexed_vault(tmp_path).resolve()
+    config = sidecar_vault_config(vault)
+    config.write_text(content, encoding="utf-8")
+
+    done = _run_entry({**os.environ, "DATACRON_VAULT_ROOT": str(vault)}, tmp_path)
+
+    assert done.returncode == 2, done.stderr
+    assert done.stdout == ""
+    assert "Traceback" not in done.stderr
+    assert str(config) in done.stderr
+    assert "hunter2-do-not-show" not in done.stderr
+
+
+def test_the_server_entry_refuses_a_missing_vault_in_a_sentence(tmp_path: Path) -> None:
+    environment = {k: v for k, v in os.environ.items() if k != "DATACRON_VAULT_ROOT"}
+
+    done = _run_entry(environment, tmp_path)
+
+    assert done.returncode == 1, done.stderr
+    assert done.stdout == ""
+    assert "Traceback" not in done.stderr
+    assert done.stderr.strip()
 
 
 def test_the_panel_keeps_the_report_when_the_index_is_left_behind(

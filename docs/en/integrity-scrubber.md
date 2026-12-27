@@ -25,7 +25,9 @@ different bytes. `scrub` never initializes canaries. A missing canary is a
 critical alert.
 
 `scrub` exits with code 0 when the current window has no anomaly, code 2 when an
-anomaly is present, and code 1 for an operational failure. A code 0 partial pass
+anomaly is present, and code 1 for an operational failure, such as a `VAULT.yaml` that does not
+load or an index that cannot be opened. Code 2 without the summary line of the pass means that
+the command line or the environment was refused before the pass started: read the message. A code 0 partial pass
 must be invoked again until health reports complete coverage.
 
 No MCP tool is added. `get_health` reads the checkpoint without starting work, so

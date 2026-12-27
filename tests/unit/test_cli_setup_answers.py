@@ -24,7 +24,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import typer
 from typer.testing import CliRunner, Result
 
 from datacron import cli, cli_backup, cli_support, doctor, installer_state, setup_wizard
@@ -1092,8 +1091,9 @@ def test_the_server_program_gives_no_argument_to_add(
     _register(vault.resolve())
     monkeypatch.chdir(tmp_path)
 
-    with pytest.raises(typer.Exit):
+    with pytest.raises(SystemExit) as refusal:
         cli.mcp_entry()
+    assert refusal.value.code == 1
 
     printed = capsys.readouterr()
     assert not printed.out
