@@ -46,7 +46,7 @@ _TEMPLATE: dict[str, Any] = {
     "labels": {"symptom": "Symptom"},
     "routing": {"error_fix": "troubleshooting"},
 }
-_WORK: dict[str, Any] = {"root": "CPDC", "directory_naming": "{slug}-runbook"}
+_WORK: dict[str, Any] = {"root": "CORP", "directory_naming": "{slug}-runbook"}
 _PERSONAL: dict[str, Any] = {"root": "projects", "members": ["datacron", "heimdall"]}
 
 
@@ -73,9 +73,9 @@ def _refused(block: dict[str, Any], fragment: str) -> None:
 @pytest.fixture
 def vault(tmp_path: Path) -> Path:
     root = tmp_path / "vault"
-    (root / "CPDC" / "mail-runbook").mkdir(parents=True)
+    (root / "CORP" / "mail-runbook").mkdir(parents=True)
     (root / "projects" / "datacron").mkdir(parents=True)
-    (root / "projects" / "skills-rework").mkdir(parents=True)
+    (root / "projects" / "tools-draft").mkdir(parents=True)
     return root
 
 
@@ -109,7 +109,7 @@ def test_domains_load_with_naming_and_members() -> None:
     assert specs["work"].directory_slug("mail-runbook") == "mail"
     assert specs["work"].directory_slug("projects") is None
     assert specs["personal"].directory_slug("datacron") == "datacron"
-    assert specs["personal"].directory_slug("skills-rework") is None
+    assert specs["personal"].directory_slug("tools-draft") is None
     assert specs["personal"].directory_slug("DataCron", fold_case=True) == "datacron"
     assert specs["personal"].directory_slug("DataCron") is None
 
@@ -205,9 +205,9 @@ def test_domain_assignments_and_protected_paths_are_per_domain() -> None:
 def test_valid_domains_resolve_with_their_vault_folders(vault: Path) -> None:
     roots = resolve_runbook_domains(vault, vault, _config())
 
-    assert roots["work"].folder == "CPDC"
+    assert roots["work"].folder == "CORP"
     assert roots["personal"].folder == "projects"
-    assert roots["work"].path == (vault / "CPDC").resolve()
+    assert roots["work"].path == (vault / "CORP").resolve()
 
 
 def test_without_domains_the_runbook_vault_need_not_exist_yet(tmp_path: Path) -> None:
@@ -231,7 +231,7 @@ def test_a_missing_domain_root_is_refused(vault: Path) -> None:
 @pytest.mark.parametrize("excluded", [".git", "confluence-source", "confluence-updates", ".GIT"])
 def test_a_domain_root_in_an_excluded_directory_is_refused(vault: Path, excluded: str) -> None:
     (vault / excluded / "inner").mkdir(parents=True)
-    for root in (excluded, f"{excluded}/inner", f"CPDC/{excluded}"):
+    for root in (excluded, f"{excluded}/inner", f"CORP/{excluded}"):
         (vault / root).mkdir(parents=True, exist_ok=True)
         config = RunbooksConfig.model_validate(
             _block(domains={"d": {"root": root, "members": ["a"]}})
@@ -395,11 +395,11 @@ def test_sibling_roots_with_a_shared_prefix_do_not_overlap(vault: Path) -> None:
 
 
 def test_a_naming_domain_admits_its_runbook_files(vault: Path) -> None:
-    target = _admit(vault, "CPDC/mail-runbook/50-troubleshooting.md")
+    target = _admit(vault, "CORP/mail-runbook/50-troubleshooting.md")
 
     assert target.domain == "work"
     assert target.slug == "mail"
-    assert target.directory == "CPDC/mail-runbook"
+    assert target.directory == "CORP/mail-runbook"
     assert target.relative == "50-troubleshooting.md"
 
 
@@ -417,14 +417,14 @@ def test_a_member_folder_that_does_not_exist_yet_is_admitted(vault: Path) -> Non
 
 def test_a_non_member_sibling_folder_is_never_writable(vault: Path) -> None:
     with pytest.raises(RunbookScopeError, match="not a member"):
-        _admit(vault, "projects/skills-rework/README.md")
+        _admit(vault, "projects/tools-draft/README.md")
     with pytest.raises(RunbookScopeError, match="not a member"):
-        _admit(vault, "projects/skills-rework/sub/deeper.md")
+        _admit(vault, "projects/tools-draft/sub/deeper.md")
 
 
 def test_a_naming_domain_refuses_a_folder_not_named_like_a_runbook(vault: Path) -> None:
     with pytest.raises(RunbookScopeError, match="not named like a runbook"):
-        _admit(vault, "CPDC/notes/README.md")
+        _admit(vault, "CORP/notes/README.md")
 
 
 def test_a_file_directly_under_a_domain_root_is_refused(vault: Path) -> None:
@@ -436,20 +436,20 @@ def test_a_path_outside_every_domain_is_refused(vault: Path) -> None:
     with pytest.raises(RunbookScopeError, match="outside every runbook domain"):
         _admit(vault, "elsewhere/mail-runbook/README.md")
     with pytest.raises(RunbookScopeError, match="outside every runbook domain"):
-        _admit(vault, "CPDC.md")
+        _admit(vault, "CORP.md")
 
 
 def test_a_path_in_another_domain_is_refused_through_a_domain_writer(vault: Path) -> None:
     with pytest.raises(RunbookScopeError, match="outside the runbook domain 'work'"):
         _admit(vault, "projects/datacron/README.md", domain="work")
     with pytest.raises(RunbookScopeError, match="outside the runbook domain 'personal'"):
-        _admit(vault, "CPDC/mail-runbook/README.md", domain="personal")
-    assert _admit(vault, "CPDC/mail-runbook/README.md", domain="work").domain == "work"
+        _admit(vault, "CORP/mail-runbook/README.md", domain="personal")
+    assert _admit(vault, "CORP/mail-runbook/README.md", domain="work").domain == "work"
 
 
 def test_an_unknown_domain_is_refused(vault: Path) -> None:
     with pytest.raises(RunbookScopeError, match="unknown runbook domain"):
-        _admit(vault, "CPDC/mail-runbook/README.md", domain="ghost")
+        _admit(vault, "CORP/mail-runbook/README.md", domain="ghost")
 
 
 def test_the_member_check_follows_the_filesystem_case_rule(
@@ -498,14 +498,14 @@ def test_without_domains_the_old_boundary_is_unchanged(vault: Path) -> None:
     config = RunbooksConfig.model_validate(_block())
 
     target = admit_runbook_write(
-        "CPDC/mail-runbook/README.md",
+        "CORP/mail-runbook/README.md",
         vault_root=vault,
-        runbook_vault=vault / "CPDC",
+        runbook_vault=vault / "CORP",
         runbooks=config,
     )
 
     assert target.domain == RUNBOOK_DEFAULT_DOMAIN
-    assert target.directory == "CPDC/mail-runbook"
+    assert target.directory == "CORP/mail-runbook"
     with pytest.raises(RunbookScopeError, match="not named like a runbook"):
         admit_runbook_write(
             "projects/datacron/README.md",

@@ -53,6 +53,10 @@ _NOT_KNOWN: dict[str, int | None] = {"held": None, "left_out": None}
 _RECORDED: dict[str, int | None] = {"held": None, "left_out": 3}
 
 
+# Far longer than a look at two local folders takes: it is only reached by a hang.
+_PATIENT_SECONDS = 60.0
+
+
 @pytest.fixture(name="machine")
 def _machine(tmp_path: Path) -> _Machine:
     return _Machine(tmp_path)
@@ -77,7 +81,7 @@ def _offered(machine: _Machine) -> tuple[str | None, str | None, str | None]:
     """Return the path the command names, the check target and why the newest is not it."""
     view = machine.listed()
     restore = view["restore"]
-    archive = None if restore is None else restore["archive"].strip("'")
+    archive = None if restore is None else restore["archive"].strip('"')
     return archive, view["last"], None if view["newer"] is None else view["newer"]["why"]
 
 
@@ -234,7 +238,12 @@ def test_the_card_says_a_copy_of_the_newest_run_failed_its_check(machine: _Machi
     )
 
 
-def test_the_card_says_why_it_names_an_older_copy(machine: _Machine) -> None:
+def test_the_card_says_why_it_names_an_older_copy(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The card stops waiting for a folder after a set time, and a loaded machine can
+    # pass it: what is asserted here is the answer once both folders have been seen.
+    monkeypatch.setattr(backups, "_PRESENCE_SECONDS", _PATIENT_SECONDS)
     _current(machine)
     (machine.local / _FULL).unlink()
     elsewhere = machine.local / _OLD

@@ -66,11 +66,11 @@ _TEMPLATE: dict[str, Any] = {
 }
 
 
-def _vault(tmp_path: Path, *, root: str = "CPDC") -> Path:
-    """A single vault with a ``work`` domain under ``root`` (created only for ``CPDC``)."""
+def _vault(tmp_path: Path, *, root: str = "CORP") -> Path:
+    """A single vault with a ``work`` domain under ``root`` (created only for ``CORP``)."""
     vault = tmp_path / "vault"
     initialize_vault(vault)
-    (vault / "CPDC").mkdir()
+    (vault / "CORP").mkdir()
     config_path = sidecar_vault_config(vault, settings=Settings(vault_root=vault))
     config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
     config["runbooks"] = {
@@ -131,7 +131,7 @@ def test_entry_mount_masks_the_borrowed_runbook_vault(
     _register(
         tmp_path,
         monkeypatch,
-        [("cursor", "Cursor", _env(vault, vault / "CPDC", _mounts(CPDC=other)))],
+        [("cursor", "Cursor", _env(vault, vault / "CORP", _mounts(CORP=other)))],
     )
 
     check = _check(vault, _settings(vault))
@@ -153,7 +153,7 @@ def test_entry_mount_replaces_the_shell_mount_that_masked(
         [("cursor", "Cursor", _env(vault, vault, _mounts(unrelated=other)))],
     )
 
-    check = _check(vault, _settings(vault, CPDC=other))
+    check = _check(vault, _settings(vault, CORP=other))
 
     assert check["status"] == "ok"
     assert check["details"]["runbook_vault_source"] == "client_config"
@@ -167,7 +167,7 @@ def test_entry_without_mounts_keeps_borrowing_with_the_shell_mounts(
     other.mkdir()
     _register(tmp_path, monkeypatch, [("cursor", "Cursor", _env(vault, vault))])
 
-    check = _check(vault, _settings(vault, CPDC=other))
+    check = _check(vault, _settings(vault, CORP=other))
 
     assert check["status"] == "error"
     assert "DATACRON_EXTRA_READ_VAULTS" not in check["remediation"]
@@ -205,7 +205,7 @@ def test_unreadable_entry_mounts_skip_the_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     vault = _vault(tmp_path)
-    value = "not a mapping" if kind == "unparseable" else json.dumps({"CPDC": "relative/dir"})
+    value = "not a mapping" if kind == "unparseable" else json.dumps({"CORP": "relative/dir"})
     _register(tmp_path, monkeypatch, [("cursor", "Cursor", _env(vault, vault, value))])
     entries = registered_client_entries(vault)
 
@@ -228,7 +228,7 @@ def test_two_entries_differing_by_mounts_make_two_pairs(
         monkeypatch,
         [
             ("cursor", "Good Client", _env(vault, vault, _mounts(unrelated=other))),
-            ("windsurf", "Bad Client", _env(vault, vault, _mounts(CPDC=other))),
+            ("windsurf", "Bad Client", _env(vault, vault, _mounts(CORP=other))),
         ],
     )
 
@@ -244,7 +244,7 @@ def test_mounts_alone_never_create_a_pair(tmp_path: Path, monkeypatch: pytest.Mo
     vault = _vault(tmp_path)
     other = tmp_path / "other"
     other.mkdir()
-    _register(tmp_path, monkeypatch, [("cursor", "Cursor", _env(vault, None, _mounts(CPDC=other)))])
+    _register(tmp_path, monkeypatch, [("cursor", "Cursor", _env(vault, None, _mounts(CORP=other)))])
     entries = registered_client_entries(vault)
 
     assert entries is not None
@@ -261,7 +261,7 @@ def test_support_bundle_redacts_the_entry_mounts(
     _register(
         tmp_path,
         monkeypatch,
-        [("cursor", "Cursor", _env(vault, vault, _mounts(CPDC=other)))],
+        [("cursor", "Cursor", _env(vault, vault, _mounts(CORP=other)))],
     )
 
     bundle = build_support_bundle(vault, settings=_settings(vault))
@@ -270,7 +270,7 @@ def test_support_bundle_redacts_the_entry_mounts(
     check = next(row for row in bundle["doctor"]["checks"] if row["name"] == "write_boundary")
     assert check["status"] == "error"
     assert "zz-secret-mount" not in dump
-    assert "extra read vault 'CPDC'" not in dump
+    assert "extra read vault 'CORP'" not in dump
     assert "<extra_vault>" in check["summary"]
 
 
@@ -283,7 +283,7 @@ def test_mount_prefix_masks_without_regard_to_case(
     _register(
         tmp_path,
         monkeypatch,
-        [("cursor", "Cursor", _env(vault, vault, _mounts(cpdc=other)))],
+        [("cursor", "Cursor", _env(vault, vault, _mounts(corp=other)))],
     )
 
     check = _check(vault, _settings(vault))
@@ -319,7 +319,7 @@ def test_blank_entry_value_means_no_mounts(tmp_path: Path, monkeypatch: pytest.M
 
     assert entries is not None
     assert entries[0].extra_read_vaults == ()
-    assert _check(vault, _settings(vault, CPDC=other))["status"] == "ok"
+    assert _check(vault, _settings(vault, CORP=other))["status"] == "ok"
 
 
 def test_entry_mount_equal_to_the_vault_is_dropped(
@@ -333,7 +333,7 @@ def test_entry_mount_equal_to_the_vault_is_dropped(
 
     assert entries is not None
     assert entries[0].extra_read_vaults == ()
-    assert _check(vault, _settings(vault, CPDC=other))["status"] == "ok"
+    assert _check(vault, _settings(vault, CORP=other))["status"] == "ok"
 
 
 def test_entry_that_cannot_be_resolved_does_not_hide_the_others(
@@ -374,8 +374,8 @@ def test_two_failing_pairs_name_every_failing_client(
         tmp_path,
         monkeypatch,
         [
-            ("cursor", "First Client", _env(vault, vault, _mounts(CPDC=one))),
-            ("windsurf", "Second Client", _env(vault, vault, _mounts(CPDC=two))),
+            ("cursor", "First Client", _env(vault, vault, _mounts(CORP=one))),
+            ("windsurf", "Second Client", _env(vault, vault, _mounts(CORP=two))),
         ],
     )
 
@@ -386,20 +386,20 @@ def test_two_failing_pairs_name_every_failing_client(
 
 
 def test_scrub_hides_the_mount_phrase_whatever_its_case() -> None:
-    text = "DATACRON_RUNBOOK_VAULT is masked by extra read vault 'CPDC'"
+    text = "DATACRON_RUNBOOK_VAULT is masked by extra read vault 'CORP'"
 
     cleaned = _scrub_roots(text, [], _new_pseudonymizer())
 
-    assert "CPDC" not in cleaned
+    assert "CORP" not in cleaned
     assert "extra read vault '<extra_vault>'" in cleaned
 
 
 def test_scrub_hides_a_mount_name_holding_an_apostrophe() -> None:
-    single = _scrub_roots("masked by extra read vault 'CPDC'", [], _new_pseudonymizer())
+    single = _scrub_roots("masked by extra read vault 'CORP'", [], _new_pseudonymizer())
     phrase = "masked by extra read vault " + '"' + "it's-Ops" + '"'
     double = _scrub_roots(phrase, [], _new_pseudonymizer())
 
-    assert "CPDC" not in single
+    assert "CORP" not in single
     assert "Ops" not in double
     assert "s-" not in double
     assert 'extra read vault "<extra_vault>"' in double

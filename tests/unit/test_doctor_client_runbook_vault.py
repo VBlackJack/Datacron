@@ -59,7 +59,7 @@ _TEMPLATE: dict[str, Any] = {
     },
     "routing": {"error_fix": "troubleshooting"},
 }
-_WORK_DOMAIN: dict[str, Any] = {"work": {"root": "CPDC", "directory_naming": "{slug}-runbook"}}
+_WORK_DOMAIN: dict[str, Any] = {"work": {"root": "CORP", "directory_naming": "{slug}-runbook"}}
 _OPS_DOMAIN: dict[str, Any] = {"ops": {"root": "ops", "directory_naming": "{slug}-runbook"}}
 
 
@@ -74,7 +74,7 @@ def _single_vault(tmp_path: Path) -> Path:
     """A single vault whose VAULT.yaml declares a domain outside ``<vault>/_runbooks``."""
     vault = tmp_path / "vault"
     initialize_vault(vault)
-    (vault / "CPDC").mkdir()
+    (vault / "CORP").mkdir()
     _set_domains(vault, _WORK_DOMAIN)
     return vault.resolve()
 
