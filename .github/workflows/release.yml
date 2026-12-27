@@ -359,10 +359,26 @@ jobs:
         with:
           subject-path: 'dist-artifacts/**/*'
 
+      - name: Prepare the release notes
+        id: notes
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          # The tag is already public: a failure here must not stop the publication.
+          # The release preflight is where a missing section is refused.
+          notes="$RUNNER_TEMP/release-notes.md"
+          if python3 -I scripts/release_notes.py --tag "$REF_NAME" --output "$notes"; then
+            echo "path=$notes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No CHANGELOG section was published; the release keeps the generated notes only."
+          fi
+
       - name: Publish release with binaries
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228  # v3
         with:
           files: |
             dist-artifacts/**/*
             SHA256SUMS
+          body_path: ${{ steps.notes.outputs.path }}
           generate_release_notes: true

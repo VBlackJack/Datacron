@@ -40,7 +40,7 @@ Usage: build_installer.sh [--python PATH] [--output DIR] [--clean] [--help]
 
   --python PATH   Python interpreter used to run PyInstaller (default: python3)
   --output DIR    Output directory for the executable (default: dist)
-  --clean         Remove prior build/output artifacts before building
+  --clean         Remove the build work folder and the built program first
   --help          Show this help and exit
 EOF
 }
@@ -68,8 +68,12 @@ command -v "${PYTHON}" >/dev/null 2>&1 || fail "Python interpreter not found: ${
   || fail "PyInstaller is not installed. Run: ${PYTHON} -m pip install -e \".[build]\""
 
 if [[ "${CLEAN}" -eq 1 ]]; then
-  log "Removing prior artifacts: ${WORK_PATH} ${DIST_PATH}"
-  rm -rf -- "${WORK_PATH}" "${DIST_PATH}"
+  # Only what this script builds: the output folder is whatever the caller named.
+  log "Removing prior artifacts: ${WORK_PATH} ${DIST_PATH}/${EXE_NAME}"
+  rm -rf -- "${WORK_PATH}"
+  if [[ -f "${DIST_PATH}/${EXE_NAME}" ]]; then
+    rm -f -- "${DIST_PATH}/${EXE_NAME}"
+  fi
 fi
 
 if [[ "$(uname -s)" == "Linux" ]] && [[ -f "${REPO_ROOT}/scripts/clear_execstack.py" ]]; then

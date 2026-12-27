@@ -28,11 +28,13 @@ from shutil import which
 from typing import Final
 
 from bump_version import parse_version_text, read_current_version
+from release_notes import ReleaseNotesError, extract_section
 
 from datacron.core.versioning import normalize_calver
 
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[1]
 _VERSION_INIT_PATH: Final[str] = "src/datacron/__init__.py"
+_CHANGELOG_PATH: Final[str] = "CHANGELOG.md"
 _EXPECTED_PATHS: Final[frozenset[str]] = frozenset({"server.json", _VERSION_INIT_PATH})
 _TAG_PREFIX: Final[str] = "v"
 _BUMP_SUBJECT_PREFIX: Final[str] = "chore(version): "
@@ -216,6 +218,17 @@ def _require_tag_absent(repo_root: Path, version: str) -> None:
         raise ReleasePreflightError("The release tag already exists on origin.")
 
 
+def _require_release_notes(changelog: str, version: str) -> None:
+    """Refuse a version whose release page would have no prepared notes.
+
+    Only asked before the tag is public: once it is, refusing would strand the release.
+    """
+    try:
+        extract_section(changelog, version)
+    except ReleaseNotesError as exc:
+        raise ReleasePreflightError(str(exc)) from exc
+
+
 def _check_clean(repo_root: Path, version: str, base_sha: str) -> None:
     branch = _run_git(
         repo_root,
@@ -232,6 +245,11 @@ def _check_clean(repo_root: Path, version: str, base_sha: str) -> None:
     _require_identity(repo_root, "GIT_AUTHOR_IDENT", "author", expected_email)
     _require_identity(repo_root, "GIT_COMMITTER_IDENT", "committer", expected_email)
     _require_tag_absent(repo_root, version)
+    try:
+        changelog = (repo_root / _CHANGELOG_PATH).read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise ReleasePreflightError("CHANGELOG.md could not be read.") from exc
+    _require_release_notes(changelog, version)
 
 
 def _check_bumped(repo_root: Path) -> None:
@@ -315,6 +333,17 @@ def _version_at(repo_root: Path, commit: str) -> str:
         ) from exc
 
 
+def _changelog_at(repo_root: Path, commit: str) -> str:
+    completed = _run_git(
+        repo_root,
+        ("show", f"{commit}:{_CHANGELOG_PATH}"),
+        allowed_returncodes=frozenset({0, 128}),
+    )
+    if completed.returncode != 0:
+        raise ReleasePreflightError("CHANGELOG.md could not be read at origin main.")
+    return completed.stdout
+
+
 def _check_merged(repo_root: Path, version: str) -> None:
     """Validate the release tag after the release pull request has merged.
 
@@ -342,6 +371,7 @@ def _check_merged(repo_root: Path, version: str) -> None:
     ).stdout.splitlines()
     if bump_subject not in history:
         raise ReleasePreflightError("Origin main's tip does not contain the release commit.")
+    _require_release_notes(_changelog_at(repo_root, tip), version)
     tag_ref = f"refs/tags/{_TAG_PREFIX}{version}"
     local = _run_git(
         repo_root,
