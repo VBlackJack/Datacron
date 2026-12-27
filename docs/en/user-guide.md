@@ -292,20 +292,20 @@ create a pair: the active note declares the old note's ULID in `supersedes`, the
 to the private golden set:
 
 ```yaml
-- id: rotation-certificats-active
-  question: Quelle politique de rotation des certificats est active ?
+- id: active-certificate-rotation
+  question: Which certificate rotation policy is active?
   expected_paths:
-    - securite/rotation-certificats-2026.md
+    - security/certificate-rotation-2026.md
   forbidden_paths:
-    - securite/rotation-certificats-2025.md
+    - security/certificate-rotation-2025.md
 ```
 
 Paths are relative to the vault and use `/`. The freshness check fails if the replaced note
 appears among the first five distinct notes. Then run:
 
 ```bash
-datacron eval --vault /chemin/vault --questions local/golden.yaml --save-baseline
-datacron eval --vault /chemin/vault --questions local/golden.yaml --compare
+datacron eval --vault /path/to/vault --questions local/golden.yaml --save-baseline
+datacron eval --vault /path/to/vault --questions local/golden.yaml --compare
 ```
 
 The second command returns exit code 1 if recall@5 or nDCG@10 drops by more than 0.02. Configure
@@ -451,8 +451,9 @@ so other matches may exist. `get_backlinks` returns `next_offset`: repeat the ca
 `offset=next_offset` until it is null. `skipped_unreadable_notes` counts the notes the system
 refused to open (locked by another program, for instance), so an empty result is then not proof
 of absence. `index_repair_skipped=true` means another process held the index and the answer
-comes from the index as it was before the latest edits; call again. The last two fields appear
-only when they apply.
+comes from the index as it was before the latest edits; call again. `search_incomplete=true`, from
+`search_regex` only, means one of the folders could not be searched to the end. The last three
+fields appear only when they apply.
 
 For unusually large lines, `regex_frame_too_large` means one ripgrep JSON frame exceeded
 `DATACRON_REGEX_MAX_FRAME_BYTES` (8 MiB by default). Narrow the glob, or increase this setting

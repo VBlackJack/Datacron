@@ -13,7 +13,7 @@ tested_on: "Datacron MCP stdio / mcp 2.3.0 / Python 3.11.15"
 > **Sources**:
 > - Current source code and regression tests
 > - Production validation (2026-07-21): Cowork desktop runs Datacron through local stdio MCP; claude.ai in the browser remains remote-only
-> **Code license**: Apache 2.0 | **Code/comments/docstrings**: English | **Guides and overviews**: French | **Technical contracts**: English
+> **Code license**: Apache 2.0 | **Code/comments/docstrings**: English | **Guides and overviews**: English and French | **Technical contracts**: English
 
 > This architecture describes the product's current state. The summarized ADRs in section 6
 > are the living public reference for design choices.
@@ -422,17 +422,21 @@ datacron/                              # GitHub: VBlackJack/Datacron
 ├── src/datacron/
 │   ├── __init__.py                    # version, public API
 │   ├── audit_export.py                # Read-only operation journal export (JSON / CSV)
+│   ├── backup_health.py               # State of the regular backup, for doctor and the reminders
 │   ├── bootstrap.py                   # Vault bootstrap shared by init and setup
 │   ├── cli.py                         # Typer entry point (`datacron`)
+│   ├── cli_backup.py                  # `datacron backup`, `export`, `import` commands
 │   ├── cli_enterprise.py              # `doctor`, `demo`, `stats`, `audit`, `glossary`, CI/policy cmds
 │   ├── cli_help.py                    # Shared CLI option and path-confinement helpers
 │   ├── cli_library.py                 # `datacron library` offline navigation commands
+│   ├── cli_locale.py / cli_pipe.py / cli_support.py  # CLI language, output and shared helpers
 │   ├── config_contract.py             # Companion profile / VAULT.yaml CAS config contract
 │   ├── contradictions.py              # Live contradiction candidates and proposals
 │   ├── demo.py                        # Sandboxed 4-step `datacron demo` walkthrough
 │   ├── doctor.py                      # Read-only diagnostics and pseudonymized support bundle
 │   ├── glossary.py                    # `VAULT.yaml` `query_expansion` importer (CSV/YAML/JSON)
 │   ├── graph_health.py                # Broken-wikilink and graph health analysis
+│   ├── installer_state.py             # State the Windows installer asks for
 │   ├── memory_compaction.py           # Old memory note compaction under policy & CAS
 │   ├── migration.py                   # Dual-Vault migration and source cleanup
 │   ├── quality_check.py               # Unified CI check (`secrets`, links, freshness, SARIF)
@@ -442,6 +446,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   ├── setup_wizard.py                # Guided `datacron setup`
 │   ├── stats.py                       # Local read-only adoption, freshness & journal metrics
 │   ├── team_template.py               # Shareable YAML team setup templates & schema
+│   ├── backup/                        # Archives, regular backups, emergency and locked copies, restore
 │   ├── companion/                     # Loopback Companion HTTP server, API, Inbox, UI & theme
 │   ├── i18n/                          # Runtime EN/FR catalog and translation helpers
 │   ├── core/                          # Config, paths, link_guards, policy, regex_safety,
@@ -489,9 +494,14 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   ├── clear_execstack.py             # Linux ELF PT_GNU_STACK clearing & verification
 │   ├── bump_version.py                # CalVer bump
 │   ├── release_preflight.py           # Release Git invariants, phase by phase
+│   ├── release_notes.py               # CHANGELOG section published on the release page
 │   ├── release.bat                    # Windows release driver
 │   ├── build_installer.ps1 / .sh      # Standalone installer builds
 │   ├── mcp_registry_publish.sh        # MCP Registry publication after PyPI
+│   ├── generate_python_notices.py     # Third-party notices of the shipped packages
+│   ├── generate_ripgrep_notices.py    # Third-party notices of the bundled ripgrep
+│   ├── smoke_released_binary.py       # One tool round trip on a freshly built binary
+│   ├── retry_unacquired.py            # Rerun of a run whose macOS runner never came
 │   ├── reliability_scan.py            # Read-only reliability scan
 │   ├── audit_excluded_notes.py        # Excluded-note audit
 │   ├── evaluate_conversation_trace.py # Conversation trace evaluation
@@ -504,6 +514,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   ├── ci.yml                         # ruff + mypy + pytest + shellcheck + pip-audit
 │   ├── runtime-validation.yml         # Windows install validation (manual, and on installer PRs)
 │   ├── release.yml                    # Standalone executables and Windows installer
+│   ├── retry-unacquired.yml           # Rerun when a hosted macOS runner was never acquired
 │   └── publish-pypi.yml               # PyPI and MCP Registry publication
 └── .gitignore
 ```
@@ -587,7 +598,7 @@ and releases; this section publishes no unmeasured remote status or counter.
 
 **Scripts**:
 - Python utilities under `scripts/` for invariants, reliability, and exclusion audits.
-- The CI ShellCheck job explicitly checks the absence or conformance of any future shell scripts.
+- The CI ShellCheck job checks the shell scripts of `scripts/`.
 
 ---
 

@@ -13,7 +13,7 @@ tested_on: "Datacron MCP stdio / mcp 2.3.0 / Python 3.11.15"
 > **Sources** :
 > - Code source et tests de régression actuels
 > - Validation en production (2026-07-21) : Cowork desktop pilote Datacron via MCP stdio local ; claude.ai dans le navigateur reste remote-only
-> **Licence du code** : Apache 2.0 | **Code/comments/docstrings** : English | **Guides et vues d'ensemble** : Français | **Contrats techniques** : English
+> **Licence du code** : Apache 2.0 | **Code/comments/docstrings** : English | **Guides et vues d'ensemble** : anglais et français | **Contrats techniques** : English
 
 > Cette architecture décrit l'état courant du produit. Les ADR résumés en section 6 sont
 > la référence publique vivante pour les choix de conception.
@@ -435,17 +435,21 @@ datacron/                              # GitHub: VBlackJack/Datacron
 ├── src/datacron/
 │   ├── __init__.py                    # version, API publique
 │   ├── audit_export.py                # Export du journal en lecture seule (JSON / CSV)
+│   ├── backup_health.py               # État de la sauvegarde régulière, pour doctor et les rappels
 │   ├── bootstrap.py                   # Bootstrap du vault partagé par init et setup
 │   ├── cli.py                         # Point d'entrée Typer (`datacron`)
+│   ├── cli_backup.py                  # Commandes `datacron backup`, `export`, `import`
 │   ├── cli_enterprise.py              # Commandes `doctor`, `demo`, `stats`, `audit`, `glossary`, CI/policy
 │   ├── cli_help.py                    # Helpers partagés d'options CLI et de confinement
 │   ├── cli_library.py                 # Commandes `datacron library` (navigation hors ligne)
+│   ├── cli_locale.py / cli_pipe.py / cli_support.py  # Langue, sortie et aides partagées de la CLI
 │   ├── config_contract.py             # Contrat CAS de config Companion / VAULT.yaml
 │   ├── contradictions.py              # Candidats et propositions de contradiction
 │   ├── demo.py                        # Démonstration autonome en 4 étapes (`datacron demo`)
 │   ├── doctor.py                      # Diagnostic en lecture seule et bundle de support pseudonymisé
 │   ├── glossary.py                    # Importateur `query_expansion` dans `VAULT.yaml` (CSV/YAML/JSON)
 │   ├── graph_health.py                # Analyse des wikilinks cassés et santé du graphe
+│   ├── installer_state.py             # État demandé par l'installeur Windows
 │   ├── memory_compaction.py           # Compaction des anciennes notes sous politique et CAS
 │   ├── migration.py                   # Migration Dual-Vault et nettoyage de la source
 │   ├── quality_check.py               # Contrôle qualité CI unifié (`secrets`, liens, fraîcheur, SARIF)
@@ -455,6 +459,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   ├── setup_wizard.py                # `datacron setup` guidé
 │   ├── stats.py                       # Métriques locales d'adoption, fraîcheur et journal
 │   ├── team_template.py               # Gabarits YAML d'équipe partageables et schéma
+│   ├── backup/                        # Archives, sauvegardes régulières, copies d'urgence et verrouillées, restauration
 │   ├── companion/                     # Serveur HTTP local Companion, API, Inbox, UI et thème
 │   ├── i18n/                          # Catalogue EN/FR et fonctions de traduction
 │   ├── core/                          # Config, chemins, link_guards, policy, regex_safety,
@@ -502,9 +507,14 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   ├── clear_execstack.py             # Effacement/contrôle PT_GNU_STACK ELF Linux
 │   ├── bump_version.py                # Incrément CalVer
 │   ├── release_preflight.py           # Invariants Git de release, phase par phase
+│   ├── release_notes.py               # Section du CHANGELOG publiée sur la page de release
 │   ├── release.bat                    # Pilote de release Windows
 │   ├── build_installer.ps1 / .sh      # Builds de l'installeur autonome
 │   ├── mcp_registry_publish.sh        # Publication au MCP Registry après PyPI
+│   ├── generate_python_notices.py     # Licences tierces des paquets livrés
+│   ├── generate_ripgrep_notices.py    # Licences tierces du ripgrep livré
+│   ├── smoke_released_binary.py       # Un aller-retour d'outil sur un binaire tout juste construit
+│   ├── retry_unacquired.py            # Relance d'un run dont la machine macOS n'est jamais venue
 │   ├── reliability_scan.py            # Scan de fiabilité en lecture seule
 │   ├── audit_excluded_notes.py        # Audit des notes exclues
 │   ├── evaluate_conversation_trace.py # Évaluation d'une trace de conversation
@@ -517,6 +527,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   ├── ci.yml                         # ruff + mypy + pytest + shellcheck + pip-audit
 │   ├── runtime-validation.yml         # Validation d'installation Windows (manuelle, et sur PR installeur)
 │   ├── release.yml                    # Exécutables autonomes et installeur Windows
+│   ├── retry-unacquired.yml           # Relance quand une machine macOS n'a jamais été obtenue
 │   └── publish-pypi.yml               # Publication PyPI et MCP Registry
 └── .gitignore
 ```
@@ -601,7 +612,7 @@ remesuré.
 
 **Scripts** :
 - Utilitaires Python sous `scripts/` pour les invariants, la fiabilité et l'audit des exclusions.
-- Le job ShellCheck de la CI vérifie explicitement l'absence ou la conformité de futurs scripts shell.
+- Le job ShellCheck de la CI vérifie les scripts shell de `scripts/`.
 
 ---
 

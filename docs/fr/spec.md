@@ -73,7 +73,9 @@ sélectionner un autre emplacement.
 `line_endings`, `history_retention_days`, `history_mode`, `folders`, `excluded_folders`,
 `excluded_files`, `archive_tags`, `query_expansion`, `organization` et `runbooks`. `line_endings` vaut `lf` ou `crlf`; `history_mode` vaut
 `full` ou `redacted`. `datacron_version` est une estampille de provenance du build qui a écrit
-le fichier, pas un gate de compatibilité de format.
+le fichier, pas un gate de compatibilité de format. Une clé `read_only` dans ce fichier ne protège
+rien : Datacron refuse de la mettre à `true`, et la page Diagnostics signale un fichier qui la
+contient déjà. Utiliser `DATACRON_READ_ONLY`, ou `force_read_only` dans `policy.yaml`.
 
 Le mapping `folders` est chargé comme métadonnée de configuration. Il ne définit ni une machine
 à états, ni les limites d'écriture. Les limites d'écriture viennent exclusivement de
@@ -457,7 +459,9 @@ SDK/protocole restent distinctes.
 
 L'elicitation push via `ctx.elicit()` exige une session legacy `2025-11-25` dotée d'un
 back-channel. Sur `2026-07-28`, `contradiction_scan` ne tente pas ce push : il retourne son scan
-normal et laisse toute confirmation à un appel explicite ultérieur.
+normal et laisse toute confirmation à un appel explicite ultérieur. Quand le formulaire est accepté
+mais que ses choix ne permettent aucune proposition, le scan est renvoyé avec
+`elicitation_action=rejected` et la raison dans `elicitation_reason`.
 
 Références officielles : [publication finale MCP 2026-07-28](https://blog.modelcontextprotocol.io/posts/2026-07-28/)
 et [nouveautés du SDK Python MCP v2](https://github.com/modelcontextprotocol/python-sdk/blob/main/docs/whats-new.md).
@@ -578,8 +582,9 @@ recherche s'est arrêtée à sa limite : d'autres correspondances peuvent existe
 `skipped_unreadable_notes` compte les notes que le système a refusé d'ouvrir (verrouillées par
 un autre programme, par exemple) : un résultat vide ne prouve alors pas une absence.
 `index_repair_skipped=true` signifie qu'un autre processus tenait l'index et que la réponse
-vient de l'index tel qu'il était avant les dernières modifications ; rappeler l'outil. Ces deux
-derniers champs n'apparaissent que lorsqu'ils s'appliquent.
+vient de l'index tel qu'il était avant les dernières modifications ; rappeler l'outil.
+`search_incomplete=true`, renvoyé par `search_regex` seulement, signifie qu'un des dossiers n'a pas
+pu être parcouru jusqu'au bout. Ces trois derniers champs n'apparaissent que lorsqu'ils s'appliquent.
 
 La limite regex compte les correspondances résolues et admises, pas les occurrences brutes du
 frontmatter ou des fichiers. Les trames ripgrep sont lues progressivement et bornées chacune

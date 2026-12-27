@@ -68,7 +68,9 @@ Runtime logs default to `~/.datacron/logs`; `DATACRON_LOG_DIR` can select anothe
 `line_endings`, `history_retention_days`, `history_mode`, `folders`, `excluded_folders`,
 `excluded_files`, `archive_tags`, `query_expansion`, `organization`, and `runbooks`. `line_endings` is `lf` or `crlf`; `history_mode` is
 `full` or `redacted`. `datacron_version` is a provenance stamp for the build that wrote the file,
-not a format compatibility gate.
+not a format compatibility gate. A `read_only` key in this file protects nothing: Datacron refuses
+to set it to `true`, and Diagnostics reports a file that already holds it. Use `DATACRON_READ_ONLY`
+or `force_read_only` in `policy.yaml`.
 
 The `folders` mapping is loaded as configuration metadata. It defines neither a state machine nor
 write boundaries. Write boundaries come exclusively from `DATACRON_WRITE_PATHS`.
@@ -435,7 +437,9 @@ known tool remain a tool result with the wire field `isError=true`. Datacron bus
 
 Push elicitation through `ctx.elicit()` requires a legacy `2025-11-25` session with a
 back-channel. On `2026-07-28`, `contradiction_scan` does not attempt that push: it returns its
-normal scan and leaves confirmation to a later explicit call.
+normal scan and leaves confirmation to a later explicit call. When the form is accepted but its
+choices cannot build a proposal, the scan is returned with `elicitation_action=rejected` and the
+reason in `elicitation_reason`.
 
 Official references: [final MCP 2026-07-28 release](https://blog.modelcontextprotocol.io/posts/2026-07-28/)
 and [what is new in the MCP Python SDK v2](https://github.com/modelcontextprotocol/python-sdk/blob/main/docs/whats-new.md).
@@ -550,8 +554,9 @@ so other matches may exist. `get_backlinks` returns `next_offset`: repeat the ca
 `offset=next_offset` until it is null. `skipped_unreadable_notes` counts the notes the system
 refused to open (locked by another program, for instance), so an empty result is then not proof
 of absence. `index_repair_skipped=true` means another process held the index and the answer
-comes from the index as it was before the latest edits; call again. The last two fields appear
-only when they apply.
+comes from the index as it was before the latest edits; call again. `search_incomplete=true`, from
+`search_regex` only, means one of the folders could not be searched to the end. The last three
+fields appear only when they apply.
 
 Regex `limit` counts resolved, admitted matches rather than raw frontmatter/file occurrences.
 Large ripgrep frames are read progressively. `DATACRON_REGEX_MAX_FRAME_BYTES` (default 8 MiB)

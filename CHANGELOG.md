@@ -9,6 +9,37 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Added
+
+- **Datacron says that a `read_only` line in `VAULT.yaml` protects nothing.** That line was accepted and never had any effect. The panel and `datacron doctor` now say so when the file holds one, and `datacron config set` refuses to add it. To make everything read-only, set `DATACRON_READ_ONLY=true`, or `force_read_only: true` in `policy.yaml`; to stop only the assistants from writing, run `datacron setup --read-only`. **Upgrade**: a script that sets `read_only: true` with `datacron config set` now fails with exit code 6, and `datacron doctor` can turn from OK to a warning, with the same exit code.
+- **`search_regex` says when its answer is incomplete.** `skipped_unreadable_notes` now also counts the notes that another program holds open, and the new `search_incomplete: true` says that a folder could not be searched to the end. The Search page of the panel shows both. When the only trouble is a note or a folder that cannot be read, the tool now answers with the count, or with `search_incomplete` for a folder, instead of an error.
+- **`get_write_progress` leaves an audit line**, like the other tools, with counts only.
+
+### Changed
+
+- **`datacron check` reports every note it cannot read.** Unless the vault declared review periods, a note that is not in UTF-8, or whose header is damaged, was left out silently and the check passed. A damaged file of note identities is reported once, by its name. **Upgrade**: the command can now end with exit code 1 on a vault that passed before, even without `--strict`; the message names the note to convert or to correct.
+- **`datacron graph-health` says how many notes it could not read**, in the text, in the JSON (`unreadable_note_count`) and on the Graph page of the panel. A link that names one of these notes by its file name or path is no longer reported as broken, here or by `datacron check`; the JSON counts them in `unverified_link_count`.
+- **A release page on GitHub now starts with the section of this file for its version**, before the list of pull requests.
+- **Setup also warns about these synced folders**: Nextcloud, Proton Drive, pCloud Drive, kDrive and the iCloud Drive folder of Windows.
+- **Commands to copy put folder names between double quotes**, which `cmd`, PowerShell, bash and zsh all read, when the names allow it. Before, the backup commands always used the PowerShell form, which `cmd` does not read, nor bash or zsh for a name with an apostrophe. On a Mac, the text for the daily backup now gives the whole command to run.
+- **The build scripts, with `-Clean` or `--clean`, remove only what they build** and no longer empty the whole output folder.
+
+### Fixed
+
+- **A key cut by the edge of an excerpt is hidden even when the same key is whole elsewhere in the excerpt.** The part that was cut could be shown.
+- **`get_health` in full detail hides secrets in the targets, keys and messages it lists**, as the other tools do. The paths of notes are still shown as they are.
+- **After the form of `contradiction_scan` is accepted, the scan is no longer lost.** When the choice could not become a proposal, or when the answer was too long, the tool failed. It now returns the scan with `elicitation_action: rejected` and the reason in `elicitation_reason`. A note that cannot be opened no longer fails the scan either.
+- **A note can be named in more than one way when asking for its history** (`get_note_history`, `audit_query`, `get_write_progress`): `./note.md`, a backslash or, on Windows, another case no longer give an empty answer.
+- **Diagnostics and read-only mode open the index of a vault on a network share or behind a `\\?\` path.** They said that the index was damaged when it was not.
+- **On Windows, a note whose full path comes close to 260 characters can be changed again.** The temporary file beside it had a longer name than the note, and the write failed.
+- **A damaged `VAULT.yaml`, or an index that cannot be opened, is explained in one sentence** by every command that reads them, without a technical trace and without showing the faulty line.
+- **The readable working files of a copy are removed even when another program holds one of them for a moment**, such as an antivirus. Datacron tries again for three seconds, then names the folder in its log. The panel also clears, when it opens, the ones that an interrupted copy left more than a day before.
+- **On Linux and Mac, the backups that Datacron keeps on this computer and its own backup settings are readable by your account only.** This applies to what it creates from now on. The folder you chose for the backups keeps its own rights.
+- **Checking a copy never expands more than its size says.** A file made on purpose could take a lot of memory, and a compression method that Datacron never writes is now refused.
+- **In the panel, the sheet of 8 words is printed only from the Home page.** Printing another page while the words were on the screen printed the sheet instead.
+- **In the panel, moving the memory to its own folder keeps the choice of the safest writing mode** for the assistants, refuses at once two folders that overlap, and reminds you to restart the assistants it changed.
+- **In the panel, a diagnosis started while a copy was being checked no longer ends in an error**, long paths no longer leave the page on a narrow window, and the headings to unfold are tall enough to touch.
+
 ## [2026.1226.01] - 2026-12-26
 
 ### Fixed

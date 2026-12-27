@@ -545,6 +545,15 @@ datacron template validate team-template.yaml --json
 datacron template schema
 datacron audit export --vault /path/to/vault --format csv --output audit.csv
 datacron glossary import glossary.csv --vault /path/to/vault
+datacron backup configure --vault /path/to/vault   # regular backups: choose what is saved and where
+datacron backup run                 # back up now
+datacron backup schedule            # one backup a day
+datacron backup list
+datacron backup verify ARCHIVE.zip
+datacron export /path/to/datacron-move.zip --vault /path/to/vault      # one file, to move to another computer
+datacron import /path/to/datacron-move.zip --vault /path/to/new-vault --dry-run
+datacron library prepare --vault /path/to/vault --options options.json --output /path/to/new-folder
+datacron ops inspect --vault /path/to/vault        # writes that were interrupted
 datacron mcp serve --vault /path/to/vault
 datacron mcp install --client claude-desktop --vault /path/to/vault  # Claude Desktop only
 datacron unregister --client all --scope both --vault /path/to/vault
