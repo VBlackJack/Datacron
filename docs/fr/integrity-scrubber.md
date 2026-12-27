@@ -26,7 +26,10 @@ différents. `scrub` n'initialise jamais de sentinelle. Une sentinelle manquante
 critique.
 
 `scrub` sort en code 0 lorsque la fenêtre courante n'a aucune anomalie, en code 2 quand une
-anomalie est présente, et en code 1 pour un échec opérationnel. Une passe partielle en code 0
+anomalie est présente, et en code 1 pour un échec opérationnel, comme un `VAULT.yaml` qui ne se
+charge pas ou un index qui ne s'ouvre pas. Un code 2 sans la ligne de bilan de la passe signifie
+que la ligne de commande ou l'environnement a été refusé avant le début de la passe : lire le
+message. Une passe partielle en code 0
 doit être relancée jusqu'à ce que la santé rapporte une couverture complète.
 
 Aucun outil MCP n'est ajouté. `get_health` lit le point de contrôle sans démarrer de travail,

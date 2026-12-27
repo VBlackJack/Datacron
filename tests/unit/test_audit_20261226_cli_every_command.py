@@ -157,10 +157,11 @@ _COMMANDS: dict[str, Callable[[_Paths], list[str | Path]]] = {
         "--operation-id",
         "x",
         "--action",
-        "abort",
+        "restore-before",
         "--expected-disk-hash",
         _HASH,
         "--confirm",
+        "x",
     ),
     "ops repair-id": _on_vault(
         "ops",
@@ -168,10 +169,11 @@ _COMMANDS: dict[str, Callable[[_Paths], list[str | Path]]] = {
         "--rel-path",
         "a.md",
         "--action",
-        "regenerate",
+        "adopt-index",
         "--expected-hash",
         _HASH,
         "--confirm",
+        "a.md",
     ),
     "reindex": _on_vault("reindex"),
     "reorganize": _on_vault("reorganize", "--dry-run"),
@@ -255,5 +257,7 @@ def test_a_faulty_vault_yaml_ends_in_no_traceback_and_is_not_quoted(
     assert failure is None or isinstance(failure, SystemExit), "".join(
         traceback.format_exception(failure)
     )
+    # A command line that is refused before the command runs proves nothing here.
+    assert "Usage:" not in result.output, result.output
     assert _MARKER not in result.output
     assert "Traceback" not in result.output

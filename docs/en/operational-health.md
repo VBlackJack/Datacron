@@ -328,7 +328,7 @@ Full schema, naming templates, and report contract:
 Datacron exposes read-only operational diagnostics, sanitized compliance exports, and SARIF
 quality gates for workstation and repository pipelines:
 
-- **`datacron doctor`** (`--json`): checks that the vault is reachable, that `VAULT.yaml` is valid, the search index, interrupted writes, a health scan of the notes, the write boundaries, which regex backend is in use, the active `policy.yaml`, and the instructions installed in each client. An invalid `policy.yaml` is reported as an error instead of stopping the command. For the search index, SQLite checks the pages of the file, the full-text data included: a damaged index is an error (exit code `1`), and an index used by another program is a warning that asks to run the check again. A `backup` row reports the [regular backup](backup-and-transfer.md) of the memory vault: none configured, up to date, late, failed, incomplete or unreadable settings. It warns at most and never changes the exit code. `--runbook-vault <path>` names the runbook vault doctor checks (its location and `runbooks.domains`) when `DATACRON_RUNBOOK_VAULT` is not set in the shell; the option wins over the environment, and a locked policy (`allowed_write_roots`) may still drop it.
+- **`datacron doctor`** (`--json`): checks that the vault is reachable, that `VAULT.yaml` is valid, the search index, interrupted writes, a health scan of the notes, the write boundaries, which regex backend is in use, the active `policy.yaml`, and the instructions installed in each client. A `read_only: true` line in `VAULT.yaml` while read-only mode is not really on is a warning: that line protects nothing. An invalid `policy.yaml` is reported as an error instead of stopping the command. For the search index, SQLite checks the pages of the file, the full-text data included: a damaged index is an error (exit code `1`), and an index used by another program is a warning that asks to run the check again. A `backup` row reports the [regular backup](backup-and-transfer.md) of the memory vault: none configured, up to date, late, failed, incomplete or unreadable settings. It warns at most and never changes the exit code. `--runbook-vault <path>` names the runbook vault doctor checks (its location and `runbooks.domains`) when `DATACRON_RUNBOOK_VAULT` is not set in the shell; the option wins over the environment, and a locked policy (`allowed_write_roots`) may still drop it.
   - `--support-bundle <file.json>` writes the same report as a file to attach to a support request. Secrets are redacted; local roots and the user name become placeholders; other paths and actor names become short hashes pseudonymized with a random per-bundle key (tags are comparable only inside one bundle, and one path can carry different tags depending on where and how it is written, for example as a whole `details` value or inside message text); no note content is included.
 - **`datacron stats`** (`--json`): local, read-only metrics: note counts per vault, freshness distribution, journaled operations, whether the audit chain verifies, and whether `VAULT.yaml` and the index are healthy. Nothing is sent anywhere.
 - **`datacron scan-secrets`** (`--format text|json|sarif`): lists the notes that hold likely secrets, without printing the secret values. Exit codes: `0` clean, `1` when a secret is found or a note cannot be read, `2` for a usage error (bad `--format` or vault path).
@@ -344,6 +344,10 @@ Set:
 ```text
 DATACRON_READ_ONLY=true
 ```
+
+The server must receive this variable. `datacron setup --read-only` writes it in the entry of each
+assistant it configures. Set on the user account alone, it is not enough: an assistant may start
+Datacron without passing it on.
 
 The live MCP registry then omits `create_note_ai`, `append_journal`, `set_frontmatter`,
 `patch_note_preamble`, `patch_note_section`, `delete_note_section`, `rename_note_section`, `move_note_section`,

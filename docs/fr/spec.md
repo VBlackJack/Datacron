@@ -74,8 +74,11 @@ sélectionner un autre emplacement.
 `excluded_files`, `archive_tags`, `query_expansion`, `organization` et `runbooks`. `line_endings` vaut `lf` ou `crlf`; `history_mode` vaut
 `full` ou `redacted`. `datacron_version` est une estampille de provenance du build qui a écrit
 le fichier, pas un gate de compatibilité de format. Une clé `read_only` dans ce fichier ne protège
-rien : Datacron refuse de la mettre à `true`, et la page Diagnostics signale un fichier qui la
-contient déjà. Utiliser `DATACRON_READ_ONLY`, ou `force_read_only` dans `policy.yaml`.
+rien : Datacron refuse de la mettre à `true`, et la page Diagnostics signale un fichier qui
+contient déjà `read_only: true` alors que la lecture seule n'est pas vraiment active. Utiliser
+`datacron setup --read-only`, qui met `DATACRON_READ_ONLY` dans l'entrée de chaque assistant, ou
+`force_read_only` dans `policy.yaml`. La même variable posée sur le compte de l'utilisateur ne
+suffit pas : un assistant peut lancer Datacron sans la lui transmettre.
 
 Le mapping `folders` est chargé comme métadonnée de configuration. Il ne définit ni une machine
 à états, ni les limites d'écriture. Les limites d'écriture viennent exclusivement de

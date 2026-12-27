@@ -31,3 +31,9 @@ def test_every_known_drive_folder_triggers_the_single_writer_warning(
     warning = setup_wizard._single_writer_warning(tmp_path / name / "vault")
 
     assert warning == t("cli.setup.single_writer_warning")
+
+
+def test_the_pcloud_folder_of_a_mac_triggers_the_single_writer_warning(tmp_path: Path) -> None:
+    warning = setup_wizard._single_writer_warning(tmp_path / "pCloud Drive" / "vault")
+
+    assert warning == t("cli.setup.single_writer_warning")

@@ -1065,6 +1065,7 @@ def ops_repair_id(
         rel_path=rel_path,
         action=action.value,
     )
+    _load_vault_yaml_or_exit(vault_root, settings=settings)
     try:
         outcome = asyncio.run(
             _repair_note_id(vault_root, settings, rel_path, action, expected_hash)
@@ -1684,6 +1685,8 @@ _EXIT_DEVIATIONS_FOUND: Final[int] = 1
 _EXIT_CONFIGURATION_ERROR: Final[int] = 2
 _PARAMETER_SOURCE_COMMAND_LINE: Final[str] = "COMMANDLINE"
 _EXIT_SCRUB_ANOMALIES: Final[int] = 2
+# Not the configuration code: for the scrubber that one already means "anomalies found".
+_EXIT_SCRUB_FAILED: Final[int] = 1
 # compact-memory --apply ran to the end but left notes uncompacted; 1 stays "failed".
 _EXIT_COMPACTION_INCOMPLETE: Final[int] = 3
 
@@ -1847,7 +1850,7 @@ def scrub_init(
     """Explicitly create configured integrity canaries without overwriting any."""
     vault_root, bound_settings = _bind_cli_vault(vault, memory_vault)
     settings = _maintenance_settings(vault_root, bound_settings)
-    _load_vault_yaml_or_exit(vault_root, settings=settings)
+    _load_vault_yaml_or_exit(vault_root, settings=settings, exit_code=_EXIT_SCRUB_FAILED)
     scope = SingleTenantVaultScope(vault_root, settings)
     sidecar_root = resolve_sidecar_root(vault_root, settings=settings)
     write_policy = WritePolicy(settings, probe_directory_durability(sidecar_root))
@@ -1872,7 +1875,7 @@ def scrub(
 ) -> None:
     """Run one configured, resumable, alert-only integrity scrub window."""
     vault_root, settings = _bind_cli_vault(vault, memory_vault)
-    _load_vault_yaml_or_exit(vault_root, settings=settings)
+    _load_vault_yaml_or_exit(vault_root, settings=settings, exit_code=_EXIT_SCRUB_FAILED)
     try:
         state = asyncio.run(_run_scrub(vault_root, settings))
     except (OSError, ValueError) as exc:
@@ -4818,12 +4821,12 @@ def mcp_entry() -> None:
     except ValidationError as exc:
         typer.echo(t("cli.config.invalid", detail=configuration_error_detail(exc)), err=True)
         raise SystemExit(1) from None
-    # Same binding as `mcp serve`; the server keeps its own write-path policy.
-    # This program reads no argument, so no hint may tell to add one to its command.
-    vault_root, settings = _bind_cli_vault(None, None, default_empty_write_paths=False, hint=[])
-    _load_vault_yaml_or_exit(vault_root, settings=settings)
-    _LOGGER.info("datacron-mcp script entry starting (vault=%s)", vault_root)
     try:
+        # Same binding as `mcp serve`; the server keeps its own write-path policy.
+        # This program reads no argument, so no hint may tell to add one to its command.
+        vault_root, settings = _bind_cli_vault(None, None, default_empty_write_paths=False, hint=[])
+        _load_vault_yaml_or_exit(vault_root, settings=settings)
+        _LOGGER.info("datacron-mcp script entry starting (vault=%s)", vault_root)
         _run_stdio_or_refuse_index(vault_root, settings)
     except typer.Exit as exc:
         # No command runner stands above this entry to turn it into an exit code.

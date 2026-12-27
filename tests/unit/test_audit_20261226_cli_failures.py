@@ -286,3 +286,18 @@ def test_migrate_memory_names_a_vault_yaml_that_is_not_utf8(tmp_path: Path) -> N
     _assert_one_sentence(result, code=1)
     assert "VAULT.yaml" in result.stderr
     assert not (tmp_path / "memory").exists()
+
+
+@pytest.mark.parametrize("bad", [f'key: "{_PASTED}\n', f"vault_id: [{_PASTED}]\n"])
+@pytest.mark.parametrize("command", ["scrub", "scrub-init"])
+def test_scrub_reports_a_malformed_vault_yaml_as_an_operational_failure(
+    tmp_path: Path, command: str, bad: str
+) -> None:
+    vault = _vault(tmp_path)
+    (vault / ".datacron" / "VAULT.yaml").write_text(bad, encoding="utf-8")
+
+    result = _invoke(command, "--vault", vault)
+
+    # 2 means "anomalies found" for the scrubber, so a scheduled job must not get it here.
+    _assert_one_sentence(result, code=1)
+    assert "VAULT.yaml" in result.stderr
