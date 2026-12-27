@@ -22,15 +22,18 @@ import secrets
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import parse_qsl, urlparse
 
 from pydantic import ValidationError
 
+from datacron.backup.leftovers import remove_temporary_folders
 from datacron.companion.api import (
     companion_i18n_bundle,
     companion_locale,
@@ -118,7 +121,6 @@ from datacron.migration import MigrationError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping
-    from pathlib import Path
 
     PostHandler = Callable[..., Coroutine[Any, Any, dict[str, Any]]]
 
@@ -159,6 +161,9 @@ def _is_system_policy_error(exc: BaseException) -> bool:
 
 
 _LOGGER = get_logger(__name__)
+
+# How often the serving loop looks for a request to stop, as the standard library does.
+_SHUTDOWN_POLL_SECONDS: Final[float] = 0.5
 # SQLite reports a held database or table only through this wording.
 _SQLITE_LOCKED_MARKER: Final[str] = "is locked"
 _APP_BROWSER_CANDIDATES: Final[tuple[str, ...]] = (
@@ -280,6 +285,14 @@ class _RequestBodyError(ValueError):
     """Raised when a request body is malformed; the message is already localized."""
 
 
+def _remove_old_working_folders() -> None:
+    """Remove what a copy that was cut short left; the panel never shows a failure of it."""
+    try:
+        remove_temporary_folders(Path(tempfile.gettempdir()))
+    except Exception:
+        _LOGGER.debug("Old working folders could not be removed", exc_info=True)
+
+
 class CompanionHTTPServer(ThreadingHTTPServer):
     """Threading HTTP server holding Companion session state."""
 
@@ -295,6 +308,13 @@ class CompanionHTTPServer(ThreadingHTTPServer):
         self.session_token = session_token
         self.profile_path = profile_path
         self.exclusive_lock = threading.Lock()
+
+    def serve_forever(self, poll_interval: float = _SHUTDOWN_POLL_SECONDS) -> None:
+        """Serve the panel, cleaning up old working folders once without delaying it."""
+        threading.Thread(
+            target=_remove_old_working_folders, name="datacron-working-folders", daemon=True
+        ).start()
+        super().serve_forever(poll_interval)
 
 
 class _CompanionRequestHandler(BaseHTTPRequestHandler):

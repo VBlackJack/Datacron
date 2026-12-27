@@ -384,10 +384,14 @@ function lockedSheetPage(lang, section) {
   return page;
 }
 
-// The sheet exists only while the new words are on the screen.
+// The sheet exists only while the new words are on the screen, so Ctrl+P on another page
+// prints that page. The words are kept: the sheet comes back with them.
 function renderLockedSheet() {
   const box = lockedElement("locked-sheet");
-  if (!(LOCKED.open && !LOCKED.job && LOCKED.screen === "new" && LOCKED.words)) {
+  if (!box) return;
+  const page = document.querySelector(".page.active");
+  const away = Boolean(page) && page.id !== "tab-home";
+  if (away || !(LOCKED.open && !LOCKED.job && LOCKED.screen === "new" && LOCKED.words)) {
     box.replaceChildren();
     document.body.removeAttribute("data-sheet");
     return;

@@ -259,6 +259,8 @@ input:disabled, textarea:disabled, select:disabled {
 #mcp-manual-steps textarea { margin: 6px 0; }
 #mcp-targets-box li > * { margin-right: 8px; }
 #mcp-targets-box details { margin: 4px 0 8px; overflow-wrap: anywhere; }
+/* Many follow each other here: half the padding of the other disclosures. */
+#mcp-targets-box summary { padding-block: calc((var(--control-height) - 1.5em) / 4); }
 .badge-ok { color: var(--success); }
 .badge-warn { color: var(--warning); }
 .badge-err { color: var(--error); }
@@ -377,7 +379,14 @@ html { scroll-padding-bottom: var(--status-bar-clearance); }
 .hint { font-size: 12px; color: var(--text-secondary); }
 .link { color: var(--info); }
 .verdict { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+summary {
+  line-height: 1.5;
+  padding-block: calc((var(--control-height) - 1.5em) / 2);
+  cursor: pointer;
+}
 summary h2 { display: inline; }
+#doctor-checks { overflow-wrap: anywhere; }
+#doctor-checks ul { padding-inline-start: 1.5em; }
 .panel h2 { font-size: 14px; font-weight: 700; margin: 10px 0 6px 0; color: var(--text-primary); }
 .panel h3 { font-size: 13px; margin: 10px 0 6px 0; color: var(--text-primary); }
 .panel ul { list-style: none; display: flex; flex-direction: column; gap: 4px; }
@@ -485,6 +494,7 @@ _HTML_BODY: Final[str] = """
       <p id="banner-read-only-way" hidden></p>
       <p id="banner-read-only-configure" data-i18n="app.banner_read_only_configure" hidden></p>
       <p id="banner-policy-active" data-i18n="app.banner_policy_active" hidden></p>
+      <p id="banner-read-only-ineffective" hidden></p>
     </div>
     <div id="stopped-banner" class="banner" role="alert" hidden></div>
     <div id="profile-banner" class="banner" role="alert" hidden></div>
@@ -1584,12 +1594,18 @@ async function runCompactionApply() {
   const skipped = out.skipped_notes || [];
   // A digest can be listed with every note archived: no note was left aside then.
   const digests = new Set((out.digests_planned || []).map((digest) => digest.digest_rel_path));
+  let said;
   if (!skipped.length) {
-    setStatus(pluralText("graph.compaction_apply_done", count, {}));
+    said = pluralText("graph.compaction_apply_done", count, {});
   } else if (skipped.every((entry) => digests.has(entry.rel_path))) {
-    setStatus(pluralText("graph.compaction_apply_check", count, {}));
+    said = pluralText("graph.compaction_apply_check", count, {});
   } else {
-    setStatus(pluralText("graph.compaction_apply_partial", count, {}));
+    said = pluralText("graph.compaction_apply_partial", count, {});
+  }
+  if (out.index_behind) {
+    setStatus(said + " " + i18nText("graph.compaction_index_behind"), "warn");
+  } else {
+    setStatus(said);
   }
 }
 
@@ -1606,6 +1622,7 @@ function serverGates() {
     readOnly: Boolean(st.read_only),
     readOnlySource: st.read_only_source || "none",
     policyActive: Boolean(policy.active),
+    ineffectiveReadOnly: st.ineffective_read_only || "",
     strictDurability: Boolean(policy.require_strict_durability),
     profileWrite: st.profile_write_enabled !== false,
     folderMissing: Boolean(st.readiness && st.readiness.folder_missing),
@@ -1700,10 +1717,18 @@ function applyBanner(gates) {
   document.getElementById("banner-read-only-settings").hidden = !bySettings;
   document.getElementById("banner-read-only-policy").hidden = !byPolicy;
   document.getElementById("banner-policy-active").hidden = !gates.policyActive;
+  const ineffective = document.getElementById("banner-read-only-ineffective");
+  if (ineffective) {
+    ineffective.hidden = !gates.ineffectiveReadOnly;
+    ineffective.textContent = gates.ineffectiveReadOnly
+      ? formatText(i18nText("app.banner_read_only_ineffective"),
+        { path: gates.ineffectiveReadOnly })
+      : "";
+  }
   // A missing folder locks Configure too: nothing then says that it stays available.
   const configure = document.getElementById("banner-read-only-configure");
   if (configure) configure.hidden = !gates.readOnly || gates.folderMissing;
-  banner.hidden = !(gates.readOnly || gates.policyActive);
+  banner.hidden = !(gates.readOnly || gates.policyActive || gates.ineffectiveReadOnly);
   // The one sentence, the same everywhere, on where read-only mode was set and what to do.
   const way = gates.readOnly ? i18nText(gates.readOnlySource === "policy"
     ? "app.read_only_way_policy" : "app.read_only_way_settings") : "";
@@ -2881,6 +2906,8 @@ function activateTab(tabName, moveFocus) {
     sec.classList.toggle("active", sec.id === "tab-" + tabName);
   });
   setDocumentTitle((APP_STATE && APP_STATE.i18n) || FALLBACK_I18N);
+  // The sheet of words is printable only while its page is in view.
+  renderLockedSheet();
   if (moveFocus) {
     const page = document.getElementById("tab-" + tabName);
     const heading = page ? page.querySelector(".headline") : null;
@@ -2991,6 +3018,14 @@ function renderGraph(out) {
     [i18nText("graph.total_links"), out.total_links],
     [i18nText("graph.resolved_links"), out.resolved_links]
   ]);
+  // The counts above leave those notes out: a smaller number is never shown in silence.
+  if (out.unreadable_note_count) {
+    appendSentence(box, pluralText("graph.unreadable", out.unreadable_note_count, {}));
+  }
+  if (out.identity_error) {
+    appendSentence(box, formatText(i18nText("graph.identity_damaged"),
+      { detail: out.identity_error }));
+  }
   appendList(box, i18nText("graph.broken_links_title") + " (" + out.broken_link_count + ")",
     (out.broken_links || []).map((b) => b.source_rel_path + " -> [[" + b.target_alias + "]]"));
   if (out.broken_link_count) appendSentence(box, i18nText("graph.broken_advice"));
@@ -5823,7 +5858,8 @@ function setWithWholeOptions(line, text) {
 
 // The command to restore the last copy, as a preview that writes nothing.
 function restoreCommand(restore) {
-  const folder = (key) => "'" + i18nText(key) + "'";
+  // Double quotes, as the archive has them: a Windows shell keeps single ones in the name.
+  const folder = (key) => '"' + i18nText(key) + '"';
   return ["datacron import", restore.archive, "--vault", folder("backups.folder_word"),
     ...(restore.separate_memory
       ? ["--memory-vault", folder("backups.memory_folder_word")] : []),
@@ -6138,6 +6174,9 @@ async function followBackupCheck(name, ask, fromRow) {
       BACKUP_VERIFIED = null;
       return;
     }
+    // The diagnosis reads what the check has just recorded. Outdated before anything else is
+    // awaited, so one started meanwhile is not emptied under its feet.
+    outdateDiagnosis();
     // Held here too: Refresh may drop the shown one while the list is read again.
     // The server names the copy it read, which may be the other copy of the run.
     const read = (BACKUP_LIST && (BACKUP_LIST.rows || [])
@@ -6159,8 +6198,6 @@ async function followBackupCheck(name, ask, fromRow) {
     if (BACKUP_LIST_STATES.includes(((APP_STATE && APP_STATE.backup) || {}).state)) {
       await redrawBackup();
     }
-    // The diagnosis reads what the check has just recorded.
-    outdateDiagnosis();
     // Another action may have started meanwhile: the end of the check is said after it.
     while (BUSY) await backupPause();
     const page = document.querySelector(".page.active");
@@ -8566,6 +8603,7 @@ async function applyLanguage(res, lang) {
     relabelEmergency();
     relabelLocked();
     populateAllChoiceSelects(APP_STATE, true);
+    applyBanner(serverGates());
     applyDurabilityLocks(serverGates());
     if (MCP_SETUP_CACHE) renderMcpSetup(MCP_SETUP_CACHE);
     else renderMcpTargets(APP_STATE.mcp_targets);
@@ -8904,6 +8942,9 @@ function searchCaveats(res) {
   if (res && res.skipped_unreadable_notes) {
     caveats.push(pluralText("search.results_unreadable", res.skipped_unreadable_notes, {}));
   }
+  if (res && res.search_incomplete) {
+    caveats.push(i18nText("search.results_incomplete"));
+  }
   return caveats;
 }
 
@@ -9204,6 +9245,9 @@ async function runMigration() {
     client: reconfigure ? "all" : "none",
     install_scope: document.getElementById("sel-migrate-scope").value || "user"
   });
+  // Set before the state is read again, which redraws the line.
+  RESTART_PENDING = Array.from(new Set(RESTART_PENDING.concat(
+    assistantNames((out.migration.client_installs || []).filter((row) => row.installed)))));
   await refreshState("vault-paths");
   // Kept originals are removed with a button of this block, which the result names.
   if (keepSource) document.getElementById("vaults-migrate").open = true;
@@ -9281,8 +9325,15 @@ function renderCompaction(out) {
     box.appendChild(nothing);
     return;
   }
+  // Said above the counts, so the report never reads as if search were up to date.
+  if (report.index_behind) {
+    const behind = document.createElement("p");
+    behind.textContent = i18nText("graph.compaction_index_behind");
+    box.appendChild(behind);
+  }
   // A preview archives and writes nothing: its two zero counts would only confuse.
   const unsaid = report.dry_run ? ["dry_run", "compacted_count", "digests_written"] : ["dry_run"];
+  unsaid.push("index_behind");
   const rows = Object.entries(report)
     .filter(([k, v]) => !unsaid.includes(k) && !Array.isArray(v) &&
       (v === null || typeof v !== "object"))
@@ -9523,7 +9574,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const doctorRunBtn = document.getElementById("btn-doctor-run");
   doctorRunBtn.addEventListener("click", () => runAction(doctorRunBtn, async () => {
     await loadDiagnostics();
-    if (noVault() && !DOCTOR_CACHE) return;
+    if (!DOCTOR_CACHE) return;
     // doctor-output stays a live region (a test pins it), so the result may be spoken twice.
     setStatus(formatText(i18nText("doctor.announce_done"), {
       status: doctorStatusLabel(panelOverall(DOCTOR_CACHE))
