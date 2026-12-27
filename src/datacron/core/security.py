@@ -746,6 +746,10 @@ class SourceFragmentRedactor:
                 for left, right in self._pattern_spans(position):
                     if left < 0 or right < 0 or left >= end or right <= start:
                         continue
+                    # A span cut by an edge is judged by where it lies: another, whole
+                    # copy of the same secret in the fragment says nothing of this one.
+                    if left < start or right > end:
+                        return REDACTED
                     secret = source[left:right]
                     if not secret or secret not in value:
                         return REDACTED

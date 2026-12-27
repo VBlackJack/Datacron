@@ -62,6 +62,7 @@ from datacron.core.query_expansion import (
     expand_terms,
     normalize_term_map,
 )
+from datacron.core.sqlite_uri import read_only_uri
 from datacron.core.temporal import TemporalMeta
 from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
@@ -1123,7 +1124,7 @@ class SQLiteFTS5Store:
                 raise FileNotFoundError(
                     f"certified read-only mode requires a prebuilt index: {resolved_path}"
                 )
-            uri = f"{resolved_path.as_uri()}?mode=ro"
+            uri = read_only_uri(resolved_path)
             connection = await aiosqlite.connect(
                 uri,
                 uri=True,

@@ -69,6 +69,7 @@ from datacron.core.paths import (
     sidecar_dir,
     sidecar_vault_config,
 )
+from datacron.core.sqlite_uri import read_only_uri
 from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
     SKIPPED_FOLDERS,
@@ -563,7 +564,7 @@ def _load_sqlite_ids(
     result: dict[str, str] = {}
     sidecar = sidecar_dir(root, memory_root=memory_root)
     for db_path in _iter_sidecar_db_paths(sidecar):
-        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        uri = read_only_uri(db_path.resolve())
         try:
             connection = sqlite3.connect(uri, uri=True)
         except sqlite3.Error as exc:

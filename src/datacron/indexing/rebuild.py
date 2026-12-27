@@ -33,6 +33,7 @@ from datacron.core.durability import WritePolicy, probe_directory_durability, si
 from datacron.core.logger import get_logger
 from datacron.core.paths import resolve_sidecar_root, sidecar_index_db
 from datacron.core.protocols import VaultReader
+from datacron.core.sqlite_uri import read_only_uri
 from datacron.core.vault import build_configured_reader
 from datacron.core.vault_writer import durable_flush_directory
 from datacron.indexing.chunker import MarkdownChunker
@@ -415,7 +416,7 @@ def _cleanup_sqlite_family(db_path: Path) -> None:
 
 
 def _validate_sqlite_integrity(db_path: Path) -> None:
-    uri = f"{db_path.resolve().as_uri()}?mode=ro&immutable=1"
+    uri = read_only_uri(db_path.resolve(), immutable=True)
     connection = sqlite3.connect(uri, uri=True)
     try:
         rows = connection.execute("PRAGMA integrity_check;").fetchall()
