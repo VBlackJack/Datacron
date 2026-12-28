@@ -16,9 +16,11 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
@@ -29,12 +31,13 @@ from datacron.core.versioning import normalize_calver
 
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[1]
 _SERVER_JSON_PATH: Final[Path] = _REPO_ROOT / "server.json"
-_COMMANDS: Final[tuple[tuple[str, ...], ...]] = (
+_STATIC_COMMANDS: Final[tuple[tuple[str, ...], ...]] = (
     (sys.executable, "-m", "ruff", "check", "src", "tests", "scripts", "packaging"),
     (sys.executable, "-m", "ruff", "format", "--check", "src", "tests", "scripts", "packaging"),
     (sys.executable, "-m", "mypy", "--strict", "src", "tests", "scripts", "packaging"),
-    (sys.executable, "-m", "pytest", "-m", "invariants"),
 )
+_TEST_COMMAND: Final[tuple[str, ...]] = (sys.executable, "-m", "pytest", "-m", "invariants")
+_COMMANDS: Final[tuple[tuple[str, ...], ...]] = (*_STATIC_COMMANDS, _TEST_COMMAND)
 
 
 def _read_server_versions(path: Path) -> tuple[str, str]:
@@ -53,8 +56,22 @@ def _read_server_versions(path: Path) -> tuple[str, str]:
     return descriptor_version, package_version
 
 
-def main() -> int:
+def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the blocking Datacron invariant gate.")
+    parser.add_argument(
+        "--static-only",
+        action="store_true",
+        help=(
+            "leave out the tests marked invariants, for a caller that runs the whole suite "
+            "in the same job"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
     """Run each gate layer in order and return the first non-zero exit code."""
+    arguments = _parse_args(argv)
     configure_logging(Settings(log_dir=_REPO_ROOT / "local" / "logs"))
     logger = get_logger(__name__)
     try:
@@ -80,7 +97,10 @@ def main() -> int:
                 flush=True,
             )
             return 1
-        for command in _COMMANDS:
+        if arguments.static_only:
+            print("[invariants] tests marked invariants skipped: --static-only", flush=True)
+            logger.info("tests marked invariants skipped: --static-only")
+        for command in _STATIC_COMMANDS if arguments.static_only else _COMMANDS:
             rendered = " ".join(command[1:])
             print(f"[invariants] {rendered}", flush=True)
             logger.info("invariant gate command started: %s", rendered)
