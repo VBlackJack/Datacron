@@ -1250,6 +1250,14 @@ class ScopedVaultWriter:
             return None
         return record
 
+    async def settle_pending_request(self, key_hash: str) -> bool:
+        await self._ensure_organization_recovery_scope()
+        return await self._delegate.settle_pending_request(key_hash)
+
+    async def settle_pending_path(self, rel_path: str) -> bool:
+        await self._ensure_organization_recovery_scope()
+        return await self._delegate.settle_pending_path(rel_path)
+
     async def latest_record_for_path(self, rel_path: str) -> OperationRecord | None:
         record = await self._delegate.latest_record_for_path(rel_path)
         if record is None or not self._readable_by_rel_path([record]):

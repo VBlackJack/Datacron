@@ -80,6 +80,7 @@ from datacron.core.operation_log import (
     OperationLogError,
     OperationRecord,
     is_held_file_failure,
+    relative_path_identity,
 )
 from datacron.core.paths import (
     PathConfinementError,
@@ -162,6 +163,11 @@ EXPECTED_ABSENT: Final[str] = "absent"
 _REASON_PENDING_DISK_HASH_MISMATCH: Final[str] = "pending_disk_hash_mismatch"
 _REASON_COMMITTED_DISK_HASH_MISMATCH: Final[str] = "committed_disk_hash_mismatch"
 _REASON_REPAIR_DISK_HASH_MISMATCH: Final[str] = "repair_disk_hash_mismatch"
+_REPAIR_OPERATIONS: Final[frozenset[str]] = frozenset({"recovery_restore", "recovery_adopt"})
+_REFUSAL_REQUEST_CLOSED: Final[str] = (
+    "the earlier call with this request_id was closed by a recovery repair; read the note "
+    "again, and use a new request_id if the change is still wanted"
+)
 
 
 class WriteConflictError(ValueError):
@@ -518,6 +524,28 @@ class FilesystemVaultWriter:
         """
         return await asyncio.to_thread(self._latest_record_for_request_sync, key_hash)
 
+    async def settle_pending_request(self, key_hash: str) -> bool:
+        """Finish an interrupted write of one request, so that its retry can replay it.
+
+        Acts only when a pending manifest carries the key. Returns whether the
+        journal is worth reading again. Raises ``WriteConflictError`` when a repair
+        closed the request: the retrying tools must not go on to a new write.
+        """
+        return await asyncio.to_thread(
+            self._settle_pending_sync,
+            lambda record: record.parameters.get("request_key_hash") == key_hash,
+            key_hash,
+        )
+
+    async def settle_pending_path(self, rel_path: str) -> bool:
+        """Finish an interrupted write of one note; return whether one was pending."""
+        fold_case = filesystem_folds_case(self._vault_root)
+        wanted = relative_path_identity(rel_path, fold_case=fold_case)
+        return await asyncio.to_thread(
+            self._settle_pending_sync,
+            lambda record: relative_path_identity(record.rel_path, fold_case=fold_case) == wanted,
+        )
+
     async def latest_record_for_path(self, rel_path: str) -> OperationRecord | None:
         """Return the latest committed record for one exact vault-relative path, or None."""
         return await asyncio.to_thread(self._latest_record_for_path_sync, rel_path)
@@ -562,13 +590,7 @@ class FilesystemVaultWriter:
         fault_injector: BatchFaultInjector | None,
     ) -> BatchApplyResult:
         self._write_policy.ensure_writable()
-        if self._settings.block_secret_writes:
-            for resolved in bundle.operations:
-                candidate_text = resolved.payload.raw_bytes.decode("utf-8", errors="replace")
-                if self._secret_redactor.contains_write_secret(candidate_text):
-                    raise SecretWriteBlockedError(
-                        self._secret_block_message("organization manifest payload")
-                    )
+        self._guard_manifest_secrets(bundle)
         with self._advisory_lock("mutation"):
             self._batch_transaction.validate_journal_roots()
             recovery = self._recover_operations_sync(purge_history=False)
@@ -598,12 +620,43 @@ class FilesystemVaultWriter:
         operation: OperationContext,
     ) -> None:
         self._write_policy.ensure_writable()
+        # The same refusal as the apply, before a confirmation token is handed out.
+        self._guard_manifest_secrets(bundle)
         self._batch_transaction.validate_capacity(
             bundle,
             confirmation_token=confirmation_token,
             projected_report_sha256=projected_report_sha256,
             operation=self._sanitize_organization_operation(operation),
         )
+
+    def _guard_manifest_secrets(self, bundle: ValidatedOrganizationBundle) -> None:
+        """Apply ``block_secret_writes`` to everything a manifest would write.
+
+        Notes are checked whole. The configuration is compared with the current file:
+        its keys and folder names can look like a labelled secret, and a manifest may
+        not change them, so a whole check could refuse every manifest for good.
+        """
+        if not self._settings.block_secret_writes:
+            return
+        for resolved in bundle.operations:
+            candidate_text = resolved.payload.raw_bytes.decode("utf-8", errors="replace")
+            if self._secret_redactor.contains_write_secret(candidate_text):
+                raise SecretWriteBlockedError(
+                    self._secret_block_message("organization manifest payload")
+                )
+        if bundle.config_payload is None:
+            return
+        before = bundle.config_before_bytes
+        # Without the bytes the bundle was validated against, the whole file is checked.
+        if before is not None and sha256_bytes(before) != bundle.config_before_sha256:
+            before = None
+        if self._secret_redactor.contains_write_secret_change(
+            None if before is None else before.decode("utf-8", errors="replace"),
+            bundle.config_payload.raw_bytes.decode("utf-8", errors="replace"),
+        ):
+            raise SecretWriteBlockedError(
+                self._secret_block_message("organization manifest configuration payload")
+            )
 
     def _sanitize_organization_operation(self, operation: OperationContext) -> OperationContext:
         redacted_parameters = self._secret_redactor.redact_value(operation.parameters)
@@ -957,8 +1010,10 @@ class FilesystemVaultWriter:
         request = ACTIVE_WRITE_REQUEST.get()
         if request is None:
             return
-        with self._advisory_lock("oplog"):
+        with self._advisory_lock("oplog"), self._deferring_if_held():
             record = self._operation_journal.latest_record_for_request_key(request.key_hash)
+            if record is None:
+                self._refuse_closed_request(request.key_hash)
         if record is None:
             return
         if (
@@ -991,6 +1046,11 @@ class FilesystemVaultWriter:
             return
         request.record = record
         raise ReplayedWriteError(record)
+
+    def _refuse_closed_request(self, key_hash: str) -> None:
+        """Refuse a key whose write a repair closed. The caller holds the oplog lock."""
+        if self._operation_journal.request_closed_by_repair(key_hash):
+            raise WriteConflictError(_REFUSAL_REQUEST_CLOSED)
 
     def _check_committed_baseline(
         self,
@@ -1167,14 +1227,20 @@ class FilesystemVaultWriter:
                 raise
             if recover_organization_batches:
                 self._batch_transaction.recovery_deferred_by_read = True
-            cause = exc.__cause__ if isinstance(exc, OperationLogError) else exc
-            if not isinstance(cause, PermissionError):
-                raise
-            _LOGGER.warning("Recovery deferred: %s: %s", exc, cause)
-            raise RecoveryDeferredError(
-                "recovery required: another program holds a file that recovery needs; "
-                "this call wrote nothing"
-            ) from exc
+            self._defer_if_held(exc)
+            raise
+
+    @staticmethod
+    def _defer_if_held(exc: OSError | OperationLogError) -> None:
+        """Turn a file that another program only holds into the retryable refusal."""
+        cause = exc.__cause__ if isinstance(exc, OperationLogError) else exc
+        if not is_held_file_failure(exc) or not isinstance(cause, PermissionError):
+            return
+        _LOGGER.warning("Recovery deferred: %s: %s", exc, cause)
+        raise RecoveryDeferredError(
+            "recovery required: another program holds a file that recovery needs; "
+            "this call wrote nothing"
+        ) from exc
 
     def _sweep_stale_marks(self) -> None:
         with self._advisory_lock("oplog"):
@@ -1468,6 +1534,7 @@ class FilesystemVaultWriter:
                 expected_disk_hash,
             )
             after_bytes = self._repair_after_bytes(action, original, blocked, current_bytes)
+            self._clear_unfinished_repairs(original.operation_id, safe_rel_path, current_hash)
             repair = self._build_repair_record(
                 action,
                 actor,
@@ -1615,6 +1682,31 @@ class FilesystemVaultWriter:
             )
         return self._operation_journal.read_history(original.before_hash)
 
+    def _clear_unfinished_repairs(
+        self,
+        operation_id: str,
+        safe_rel_path: Path,
+        current_hash: str | None,
+    ) -> None:
+        """Drop earlier repairs of this operation that stopped half way.
+
+        Only when nothing can be lost. A manifest that matches neither side of the
+        note may name the only stored copy of an edit, so it is kept and reported.
+        The caller holds the note and oplog locks.
+        """
+        journaled = {item.operation_id for item in self._operation_journal.read_records()}
+        for record in list(self._pending_records(skip_held=True)):
+            if (
+                record.op not in _REPAIR_OPERATIONS
+                or record.parameters.get("resolves_operation_id") != operation_id
+                or record.rel_path != safe_rel_path.as_posix()
+            ):
+                continue
+            if record.operation_id in journaled:
+                self._drop_committed_pending(record.operation_id)
+            elif record.before_hash in (record.after_hash, current_hash):
+                self._operation_journal.remove_pending(record.operation_id)
+
     def _build_repair_record(
         self,
         action: RecoveryRepairAction,
@@ -1625,6 +1717,16 @@ class FilesystemVaultWriter:
         current_hash: str | None,
         after_bytes: bytes,
     ) -> OperationRecord:
+        # Adopting the disk does not prove the request's change is in the note, so its
+        # key is kept under another name: the same request is refused, never replayed.
+        request_key = original.parameters.get(
+            "request_key_hash", original.parameters.get("original_request_key_hash")
+        )
+        closed_request: dict[str, str] = (
+            {"original_request_key_hash": request_key}
+            if action == "adopt-disk" and isinstance(request_key, str)
+            else {}
+        )
         return OperationRecord(
             operation_id=uuid4().hex,
             timestamp=self._operation_journal.next_timestamp(),
@@ -1643,6 +1745,7 @@ class FilesystemVaultWriter:
                 "original_op": original.op,
                 "original_tool": original.tool,
                 "resolves_operation_id": original.operation_id,
+                **closed_request,
             },
             history_stored=(
                 action == "restore-before"
@@ -1664,12 +1767,20 @@ class FilesystemVaultWriter:
             stored_hash = self._operation_journal.store_history(current_bytes)
             if stored_hash != repair.before_hash:
                 raise OperationLogError("stored repair history differs from disk hash")
+        if action == "restore-before" and current_bytes is None:
+            # The folder may have been renamed away with the note. Made before the
+            # manifest: a folder that cannot be made then leaves nothing behind.
+            candidate.parent.mkdir(parents=True, exist_ok=True)
         self._operation_journal.write_pending(repair)
         if action == "restore-before":
             if current_bytes is None:
                 written_hash = self._create_repaired_note(candidate, after_bytes, repair)
             else:
-                written_hash = atomic_durable_write(candidate, after_bytes)
+                try:
+                    written_hash = atomic_durable_write(candidate, after_bytes)
+                except OSError:
+                    self._discard_unstarted_pending(repair, candidate, repair.after_hash)
+                    raise
             if written_hash != repair.after_hash:
                 raise OperationLogError("repair note hash differs from prepared after_hash")
         self._operation_journal.append_record(repair)
@@ -1683,8 +1794,6 @@ class FilesystemVaultWriter:
         repair: OperationRecord,
     ) -> str:
         """Publish a restored note without ever replacing a file that appeared."""
-        # The folder may have been renamed away with the note.
-        candidate.parent.mkdir(parents=True, exist_ok=True)
         try:
             return atomic_durable_create(candidate, after_bytes)
         except FileExistsError as exc:
@@ -1694,9 +1803,74 @@ class FilesystemVaultWriter:
             self._discard_unstarted_pending(repair, candidate, repair.after_hash)
             raise
 
+    @contextmanager
+    def _deferring_if_held(self) -> Iterator[None]:
+        """Answer a journal that another program holds with the retryable refusal."""
+        try:
+            yield
+        except (OSError, OperationLogError) as exc:
+            self._defer_if_held(exc)
+            raise
+
     def _latest_record_for_request_sync(self, key_hash: str) -> OperationRecord | None:
-        with self._advisory_lock("oplog"):
+        with self._advisory_lock("oplog"), self._deferring_if_held():
             return self._operation_journal.latest_record_for_request_key(key_hash)
+
+    def _settle_pending_sync(
+        self,
+        names: Callable[[OperationRecord], bool],
+        key_hash: str | None = None,
+    ) -> bool:
+        if not self._write_policy.writes_allowed:
+            return False
+        # Released before the mutation lock is taken: the order is mutation, note, oplog.
+        with self._advisory_lock("oplog"), self._deferring_if_held():
+            if (
+                key_hash is not None
+                and self._operation_journal.latest_record_for_request_key(key_hash) is not None
+            ):
+                return True
+            # Not skipped: a manifest that cannot be read may be the one asked for.
+            wanted = {item.operation_id for item in self._pending_records() if names(item)}
+            if not wanted:
+                if key_hash is not None:
+                    self._refuse_closed_request(key_hash)
+                return False
+        with self._advisory_lock("mutation"):
+            recovery = self._recover_operations_sync(
+                purge_history=False,
+                recover_organization_batches=False,
+            )
+        # Another operation that stays blocked is left for the next write to report.
+        self._raise_if_recovery_blocked(
+            RecoveryOutcome(
+                blocked=tuple(item for item in recovery.blocked if item.operation_id in wanted)
+            )
+        )
+        if key_hash is not None:
+            # An adopt-disk repair left pending is journaled by the recovery above.
+            with self._advisory_lock("oplog"), self._deferring_if_held():
+                if self._operation_journal.latest_record_for_request_key(key_hash) is None:
+                    self._refuse_closed_request(key_hash)
+        return True
+
+    def _pending_records(self, *, skip_held: bool = False) -> Iterator[OperationRecord]:
+        """Yield every readable pending manifest; a stray entry is left to recovery.
+
+        With ``skip_held``, a manifest another program holds is left where it is too.
+        """
+        paths, _stray = self._operation_journal.scan_pending()
+        for path in paths:
+            try:
+                record = self._operation_journal.read_pending(path)
+            except UnexpectedRecoveryEntryError:
+                continue
+            except OperationLogError as exc:
+                if not skip_held or not is_held_file_failure(exc):
+                    raise
+                _LOGGER.warning("Kept a pending manifest that cannot be read: %s", exc)
+                continue
+            yield record
 
     def _latest_record_for_path_sync(self, rel_path: str) -> OperationRecord | None:
         with self._advisory_lock("oplog"):

@@ -504,6 +504,17 @@ class VaultWriter(Protocol):
         """Return the latest committed record for one write-request key, or None."""
         ...
 
+    async def settle_pending_request(self, key_hash: str) -> bool:
+        """Finish an interrupted write carrying this request key.
+
+        Return whether the journal is worth reading again for that key.
+        """
+        ...
+
+    async def settle_pending_path(self, rel_path: str) -> bool:
+        """Finish an interrupted write of this note; return whether one was pending."""
+        ...
+
     async def latest_record_for_path(self, rel_path: str) -> OperationRecord | None:
         """Return the latest committed record for one exact path, or None."""
         ...
