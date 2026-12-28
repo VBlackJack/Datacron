@@ -464,7 +464,8 @@ def test_a_folder_declared_local_is_shown_and_ejected_as_an_ordinary_one(
     monkeypatch: pytest.MonkeyPatch,
     declared: bool,
 ) -> None:
-    pretend(monkeypatch, removable=[])
+    # Whether the folder is on another disk depends on the mounts of the system.
+    monkeypatch.setattr(api, "on_other_disk", lambda _folder, _roots: True)
     folder = (tmp_path / "Dropbox").resolve()
     words = ["--not-synced"] if declared else []
     _configure(vaults, folder, *words)
