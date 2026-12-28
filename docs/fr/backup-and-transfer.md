@@ -234,10 +234,11 @@ liste.
 quand ce nom est pris. Les notes sont dans `notes` et, pour une copie qui a une mémoire séparée, ce
 que les assistants ont mémorisé est dans `memory`. Le panneau refuse un dossier qui n'est ni nouveau
 ni vide, qui est dans un dossier utilisé, sur un partage réseau (Windows), sur le disque amovible de
-la copie, ou dans un dossier qui porte le nom d'un espace envoyé sur internet : OneDrive, Google
-Drive, Proton Drive, Dropbox, Nextcloud, iCloud Drive et quelques autres. Il ne peut pas tous les
-reconnaître : ne donne pas un dossier qu'un autre programme envoie sur internet. Sur Mac, Bureau et
-Documents en font partie quand iCloud les garde.
+la copie, sur une lettre de lecteur Windows qui n'est pas un disque, ou dans un dossier qui porte
+le nom d'un espace envoyé sur internet : OneDrive, Google Drive, Proton Drive, Dropbox, Nextcloud,
+iCloud Drive, pCloud Drive, kDrive et quelques autres. Il les reconnaît à leur nom, il ne peut donc
+pas tous les reconnaître, par exemple un dossier renommé : choisis un dossier qui reste sur cet
+ordinateur. Sur Mac, Bureau et Documents sont envoyés sur internet quand iCloud les garde.
 
 **Après Utiliser ces notes**, le panneau utilise ces dossiers et met à jour son index de recherche.
 Relie tes assistants IA sur la page **Clients MCP**, y compris ceux qui étaient déjà reliés à un
@@ -279,8 +280,9 @@ dossier `Datacron` inachevé une fois tes notes revenues.
 ### Notes remises dans un dossier envoyé sur internet
 
 Jusqu'à la version 2026.1226.00, le panneau pouvait accepter un nouveau dossier dans Google Drive,
-Proton Drive, Dropbox, Nextcloud, iCloud Drive ou un autre espace de ce genre. Tes notes y sont
-lisibles. Si la page propose encore **Utiliser ces notes** pour ce dossier, n'appuie pas dessus.
+Proton Drive, Dropbox, Nextcloud, iCloud Drive ou un autre espace de ce genre. La commande
+`datacron import` le pouvait aussi, jusqu'à la version 2026.1227.00. Tes notes y sont lisibles. Si la
+page propose encore **Utiliser ces notes** pour ce dossier, n'appuie pas dessus.
 Ramène tes notes sur cet ordinateur :
 
 1. Ferme tes assistants IA et Datacron.
@@ -524,6 +526,10 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
 
+   **Choisis de nouveaux dossiers qui restent sur cet ordinateur.** `import` refuse un dossier qui
+   semble envoyé sur internet : voir
+   [Dossiers envoyés sur internet](#dossiers-envoyés-sur-internet).
+
    Sous Windows, `import` refuse une cible dont un nom de dossier finit par une espace ou un point,
    que ce dossier existe ou non : les autres programmes le retireraient et ouvriraient le dossier
    voisin.
@@ -580,6 +586,31 @@ Une archive ne contient aucun dossier vide, et git refuse un dépôt sans ses do
 si tu fais confiance à l'auteur de l'archive** : une configuration git ou un hook peut lancer un
 programme. Rien n'est refusé.
 
+### Dossiers envoyés sur internet
+
+Tes notes sont écrites lisibles. Dans un dossier envoyé sur internet, elles pourraient y être lues.
+`datacron import` refuse donc une cible qui y ressemble, avec `--dry-run` aussi, pour `--vault` comme
+pour `--memory-vault`. Rien n'est créé. **Relance avec un dossier neuf qui reste sur cet
+ordinateur.**
+
+La commande refuse :
+
+- un dossier OneDrive ;
+- un dossier qui porte le nom d'un autre espace : Google Drive (aussi `My Drive` ou `Mon Drive`),
+  Proton Drive, Dropbox, Nextcloud, iCloud Drive, pCloud Drive, kDrive, et sur Mac les dossiers sous
+  `Library/CloudStorage` et `Library/Mobile Documents` ;
+- un lien qui mène à l'un de ces dossiers ;
+- sous Windows, une lettre de lecteur que Datacron ne reconnaît pas comme un disque, comme la lettre
+  qu'ajoute Google Drive ou pCloud.
+
+Elle reconnaît ces espaces à leur nom. Elle ne voit pas un dossier renommé, ni, sur Mac, Bureau et
+Documents quand iCloud les garde. L'absence de refus ne prouve pas qu'un dossier reste sur cet
+ordinateur. Un partage réseau est accepté quand son chemin ne contient aucun de ces noms.
+
+Si tu sais que ce dossier peut recevoir tes notes, ajoute `--allow-online` : l'import restaure quand
+même à cet endroit, et tes notes peuvent y être lues. Un script qui importe dans un tel dossier a
+maintenant besoin de cette option.
+
 ## Sauvegardes régulières
 
 ### 1. Choisir où elles vont
@@ -627,9 +658,38 @@ utiliser un dossier qui a perdu ce fichier, relance `configure`.
 
 ### 2. Dossiers synchronisés
 
-Pour une sauvegarde, la ligne de commande ne reconnaît que les dossiers **OneDrive**. Pour tout
-autre dossier synchronisé (autre client cloud, dossier redirigé), `configure` indique qu'il le
+**Si un programme envoie le dossier sur internet, traite-le comme synchronisé.** `configure`
+reconnaît :
+
+- les dossiers **OneDrive**, et sur Mac les dossiers sous `Library/CloudStorage` et
+  `Library/Mobile Documents`. Ils sont toujours synchronisés ;
+- **les autres espaces, au nom du dossier** : Google Drive, Proton Drive, Dropbox (aussi
+  `Dropbox (Equipe)` ou `Equipe Dropbox`), Nextcloud, iCloud Drive, pCloud Drive, kDrive.
+
+Il ne reconnaît pas un dossier renommé, un partage réseau, la lettre de lecteur qu'ajoute un
+programme cloud, un dossier nommé seulement `My Drive`, ni, sur Mac, Bureau et Documents quand
+iCloud les garde. Pour ceux-là, et pour tout autre dossier synchronisé, `configure` indique qu'il le
 traite comme un dossier ordinaire : ajoute `--synced`.
+
+Pour un espace autre que OneDrive :
+
+| Comment tu lances `configure` | Ce qui se passe |
+|---|---|
+| Dans un terminal | Il pose les mêmes questions que pour OneDrive. |
+| Sans terminal, ou avec `--yes` | Le choix est enregistré comme pour un dossier ordinaire, avec un avertissement : chaque archive y va alors complète et non chiffrée. Relance `configure` avec `--synced`. |
+| Avec `--synced` ou `--acknowledge-cleartext` | Le dossier est synchronisé. |
+| Avec `--not-synced` | Pour un dossier qui porte seulement ce nom et reste sur cet ordinateur. Datacron le retient pour ce dossier. |
+
+`--not-synced` ne change jamais un dossier OneDrive, ni ces deux dossiers d'un Mac.
+
+**Si tes sauvegardes vont déjà dans un tel dossier** et qu'il n'a jamais été accepté, la sauvegarde
+quotidienne continue comme avant. La carte du Companion dit maintenant que rien n'y est envoyé de là
+tant que tu ne l'as pas accepté. Fais l'une de ces deux choses :
+
+- le dossier est envoyé sur internet : sur la carte, clique sur **Voir ce qui serait envoyé**, ou
+  lance `configure` avec `--synced` ;
+- il reste sur cet ordinateur : lance `configure` avec `--not-synced`, avec les mêmes options
+  `--vault` et `--memory-vault` qu'avant.
 
 Les archives d'une sauvegarde régulière ne sont pas chiffrées, et les personnes qui administrent le compte qui détient le
 dossier peuvent les lire. `configure` le dit une fois et demande une confirmation, ou accepte
@@ -766,7 +826,10 @@ La carte **Sauvegarde** dit toujours où vont les sauvegardes.
    lecteur d'un client cloud, par exemple) n'est pas proposée.
 3. Lis ce qui serait sauvegardé.
 4. Pour un dossier qui n'est pas reconnu comme synchronisé, réponds si un programme l'envoie sur
-   internet. **Oui** le traite comme un dossier synchronisé.
+   internet. **Oui** le traite comme un dossier synchronisé. Les noms des autres espaces sont
+   reconnus aussi (voir [Dossiers synchronisés](#2-dossiers-synchronisés)). Pour un dossier que tu as
+   déclaré comme restant sur cet ordinateur avec `--not-synced`, la question est reposée, avec ta
+   réponse.
 5. Pour un dossier synchronisé, coche la case qui accepte des archives non chiffrées à cet endroit.
    Elle n'est jamais cochée d'avance, et un accord donné pour un dossier ne vaut pas pour un autre.
 6. Clique sur **Utiliser ce dossier**. Rien n'est encore sauvegardé : clique sur **Sauvegarder
@@ -797,8 +860,8 @@ délai qu'il donne.
 
 **Un autre disque à la même place** est traité comme un autre dossier : la revue dit que les archives
 inscrites n'y sont pas, et elles restent inscrites pour le disque qui les porte. Un dossier que le
-Companion sait synchronisé, par exemple sous `Library/CloudStorage`, et qui n'a jamais été accepté
-ne reçoit rien de **Sauvegarder maintenant** tant que tu ne l'as pas accepté sur la carte.
+Companion sait synchronisé, par exemple sous `Library/CloudStorage` ou qui porte le nom d'un espace
+en ligne, et qui n'a jamais été accepté ne reçoit rien de **Sauvegarder maintenant** tant que tu ne l'as pas accepté sur la carte.
 
 #### Quelle copie restaurer
 

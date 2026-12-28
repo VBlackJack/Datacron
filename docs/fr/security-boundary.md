@@ -218,6 +218,25 @@ Les identifiants stockés, les octets des notes et leurs hashes restent inchang�
 Les snippets construits par la recherche ne peuvent pas réintroduire le titre
 protégé dans leurs libellés de contexte.
 
+## Texte retiré d'une note
+
+Quand tu retires du texte d'une note, l'index de recherche est mis à jour en deux temps.
+
+- La prochaine indexation de la note efface l'ancien passage du fichier d'index.
+- Des mots isolés de ce passage, et avec un peu d'effort leur ordre, peuvent rester dans la partie
+  recherche de l'index jusqu'à ce que `datacron index` soit lancé, ou **Mettre l'index à jour** dans
+  le Companion. La lecture d'une note et les écritures d'un assistant ne font pas ce nettoyage. Si un
+  autre programme utilise l'index, la commande ou le panneau le dit : ferme tes assistants IA et
+  relance. Un index abîmé n'est pas nettoyé : reconstruis-le avec `datacron reindex`.
+
+**Le texte retiré avant cette version** peut encore être dans le fichier d'index. Ferme tes
+assistants IA, puis lance `datacron reindex` une fois, ou clique sur **Reconstruire tout l'index**
+sur la page **Vaults & Index**. Si ta mémoire a son propre vault, donne aussi `--memory-vault`.
+
+Cela ne concerne que l'index de recherche. L'historique des notes et les sauvegardes gardent le texte
+antérieur par conception, tout comme les historiques git. Si le texte retiré était un mot de passe ou
+une clé, change-le.
+
 ## Archives de sauvegarde
 
 `datacron export` et `datacron backup` écrivent des archives ZIP **non chiffrées**. Seule la [copie
