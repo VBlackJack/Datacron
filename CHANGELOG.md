@@ -9,6 +9,15 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Security
+
+- **`datacron import` refuses a new folder that looks sent to the internet**, as the Companion already did: OneDrive and the folders with the name of another drive, such as Google Drive, Dropbox or pCloud Drive, a link that leads to one, and on Windows a drive letter that is not recognised as a disk. Nothing is restored, with `--dry-run` too. Choose a new folder on this computer. `--allow-online` restores there anyway: your notes can be read there. Datacron knows these drives by their name: no refusal does not prove that a folder stays on the computer, and a network share is still accepted. **Upgrade**: a script that runs `import` into such a folder now fails with exit code 1: give it another folder, or add `--allow-online`.
+- **Text removed from a note is now erased from the search index.** The next indexing of the note erases the old passage from the index file. Its single words, and with some effort their order, can stay in the search part of the index until `datacron index` or **Update the index** in the Companion. The note history and the backups keep earlier text by design. No measurable change for the indexing of an ordinary note. On a large index (267 MB), that update takes about 3 seconds more when a note changed. **Upgrade**: text removed before this version can still be in the index file: close your AI assistants, then run `datacron reindex` once.
+
+### Changed
+
+- **`datacron backup configure` recognises other online drives than OneDrive, by the name of the folder.** In a terminal it asks the same questions as for OneDrive. Without a terminal or with `--yes`, the choice is saved as before, with a warning: add `--synced`. `--not-synced` says that a folder which only has such a name stays on this computer. `datacron export` also says when its target is such a folder and the archive holds the note history. **Upgrade**: a backup destination already set in a folder with such a name, and never accepted, keeps running every day, but the Companion now shows it as not accepted and sends nothing there from the card: click **See what would be sent**, or, if the folder stays on this computer, run `configure` again with `--not-synced`.
+
 ## [2026.1227.00] - 2026-12-27
 
 ### Added

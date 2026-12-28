@@ -39,6 +39,7 @@ from typing import Any, Final, Literal, TypeVar, cast
 from uuid import uuid4
 
 from datacron.backup import BackupError, printable
+from datacron.backup.drive_names import KNOWN_DRIVE_FOLDERS
 from datacron.backup.layout import ensure_allowed_path
 from datacron.core.markdown_headings import split_markdown_lines
 from datacron.core.paths import is_within, strip_extended_length_prefix
@@ -51,6 +52,7 @@ __all__ = [
     "FAT_SYSTEMS",
     "KIND_DRIVE",
     "KIND_REMOVABLE",
+    "KNOWN_DRIVE_FOLDERS",
     "MARKER_NAME",
     "ONEDRIVE_SHORTCUT",
     "DiskInReach",
@@ -61,15 +63,18 @@ __all__ = [
     "begin_onedrive_look",
     "bounded_look",
     "check_destination",
+    "counts_as_synced",
     "desktop_folder",
     "disk_label",
     "disks_in_reach",
     "downloads_folder",
+    "drive_by_name",
     "file_system_of",
     "fixed_drives",
     "is_absent_winerror",
     "is_network_path",
     "is_synced",
+    "is_synced_by_system",
     "is_synced_for_panel",
     "limits_file_size",
     "mark_destination",
@@ -85,6 +90,7 @@ __all__ = [
     "same_volume",
     "sent_online",
     "suggestions",
+    "unknown_drive",
     "unreachable_folder",
     "volume_name",
 ]
@@ -113,10 +119,10 @@ _ONEDRIVE_FOLDER_PREFIX: Final[str] = "onedrive - "
 _LIBRARY_FOLDER: Final[str] = "library"
 _SYNCED_LIBRARY_FOLDERS: Final[frozenset[str]] = frozenset({"cloudstorage", "mobile documents"})
 _CLOUD_STORAGE_FOLDER: Final[str] = "cloudstorage"
-# Folders that other drives name after themselves, casefolded.
-_KNOWN_DRIVE_FOLDERS: Final[frozenset[str]] = frozenset(
-    {"proton drive", "dropbox", "nextcloud", "iclouddrive", "google drive", "pclouddrive", "kdrive"}
-)
+_KNOWN_DRIVE_FOLDERS: Final[frozenset[str]] = KNOWN_DRIVE_FOLDERS
+# Folders of a drive that only a restore refuses: what Google Drive names the one of the
+# files it keeps on the computer.
+_RESTORE_DRIVE_FOLDERS: Final[frozenset[str]] = frozenset({"my drive", "mon drive"})
 # A second or a team account: the program adds a number, a name in brackets, or for
 # Dropbox puts the name of the team first.
 _KNOWN_DRIVE_NAME: Final[re.Pattern[str]] = re.compile(
@@ -125,6 +131,9 @@ _KNOWN_DRIVE_NAME: Final[re.Pattern[str]] = re.compile(
 _NETWORK_PREFIXES: Final[tuple[str, ...]] = ("\\\\", "//")
 _DRIVE_REMOVABLE: Final[int] = 2
 _DRIVE_FIXED: Final[int] = 3
+_DRIVE_REMOTE: Final[int] = 4
+# The device of a substituted folder names the folder it stands for.
+_SUBSTITUTE_PREFIX: Final[str] = "\\??\\"
 # The device of a real disk. A cloud drive that looks like a USB stick in every other
 # way, a mapped share and a substituted folder each have another one.
 _VOLUME_DEVICE: Final[re.Pattern[str]] = re.compile(r"\\Device\\HarddiskVolume\d+")
@@ -296,7 +305,29 @@ def is_synced(path: Path, environ: Mapping[str, str] | None = None) -> bool:
 def is_synced_for_panel(path: Path, environ: Mapping[str, str] | None = None) -> bool:
     """Return whether the panel takes ``path`` for a folder that is uploaded.
 
-    It knows more folders than the command, whose rule and output do not change.
+    It knows more folders than the command, whose rule and output do not change: the
+    name of an online drive counts too.
+    """
+    return is_synced_by_system(path, environ) or any(map(_is_known_drive, path.parts))
+
+
+def counts_as_synced(
+    path: Path, *, declared_local: bool, environ: Mapping[str, str] | None = None
+) -> bool:
+    """Return whether the panel treats ``path`` as uploaded, given what the person declared.
+
+    The declaration is about a folder that only has the name of a drive: it never
+    applies where the system itself syncs.
+    """
+    return is_synced_by_system(path, environ) or (
+        not declared_local and is_synced_for_panel(path, environ)
+    )
+
+
+def is_synced_by_system(path: Path, environ: Mapping[str, str] | None = None) -> bool:
+    """Whether OneDrive or a folder that macOS uploads holds ``path``; no other name counts.
+
+    A real disk that a person named after a drive stays usable.
     """
     if is_synced(path, environ):
         return True
@@ -626,7 +657,7 @@ def _refusal_of(root: Path, vault_roots: Sequence[Path], *, read_only: bool) -> 
         check_destination(root, vault_roots)
     except BackupError:
         return "policy"
-    return "synced" if is_synced_for_panel(root) else ""
+    return "synced" if is_synced_by_system(root) else ""
 
 
 def _see_windows_disk(
@@ -995,7 +1026,7 @@ def _on_removable_disk(folder: Path) -> bool:
 
 def sent_online(folder: Path) -> Literal["yes", "maybe", "no"]:
     """Say whether what is put in ``folder`` is uploaded."""
-    if is_synced_for_panel(folder) or any(map(_is_known_drive, folder.parts)):
+    if is_synced_for_panel(folder):
         return "yes"
     return "no" if _on_removable_disk(folder) else "maybe"
 
@@ -1006,23 +1037,9 @@ def _is_known_drive(part: str) -> bool:
 
 def account_root(folder: Path) -> Path | None:
     """Return the top of the drive that uploads ``folder``, when it can be told."""
-    spelled = _spelled(folder)
-    for variable, _kind in _ONEDRIVE_VARIABLES:
-        raw = os.environ.get(variable, "").strip()
-        if raw and spelled.is_relative_to(_spelled(raw)):
-            return Path(raw)
-    parts = [part.casefold() for part in folder.parts]
-    for index, part in enumerate(parts):
-        if (
-            part == _ONEDRIVE_FOLDER
-            or part.startswith(_ONEDRIVE_FOLDER_PREFIX)
-            or _is_known_drive(part)
-        ):
-            return Path(*folder.parts[: index + 1])
-        if index and parts[index - 1] == _LIBRARY_FOLDER and part in _SYNCED_LIBRARY_FOLDERS:
-            # CloudStorage holds one folder per drive; iCloud is one drive.
-            depth = index + 2 if part == _CLOUD_STORAGE_FOLDER else index + 1
-            return Path(*folder.parts[:depth])
+    named = _named_root(folder, frozenset())
+    if named is not None:
+        return named
     drive = PureWindowsPath(folder).drive
     if (
         _platform() == "win32"
@@ -1032,6 +1049,63 @@ def account_root(folder: Path) -> Path | None:
     ):
         return Path(f"{drive}\\")
     return None
+
+
+def drive_by_name(folder: Path) -> Path | None:
+    """Return the top of the drive that the path of ``folder`` names; no letter is looked at.
+
+    The names that only a restore refuses count.
+    """
+    return _named_root(folder, _RESTORE_DRIVE_FOLDERS)
+
+
+def _named_root(folder: Path, also: frozenset[str]) -> Path | None:
+    """Find the drive by the OneDrive variables, then by a folder name of the path."""
+    spelled = _spelled(folder)
+    for variable, _kind in _ONEDRIVE_VARIABLES:
+        raw = os.environ.get(variable, "").strip()
+        if not raw:
+            continue
+        if spelled.is_relative_to(_spelled(raw)):
+            return Path(raw)
+        try:  # the variable may name a link to the folder
+            real = strip_extended_length_prefix(Path(raw).resolve())
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if spelled.is_relative_to(_spelled(real)):
+            return real
+    parts = [part.casefold() for part in folder.parts]
+    for index, part in enumerate(parts):
+        if (
+            part == _ONEDRIVE_FOLDER
+            or part.startswith(_ONEDRIVE_FOLDER_PREFIX)
+            or _is_known_drive(part)
+            or part in also
+        ):
+            return Path(*folder.parts[: index + 1])
+        if index and parts[index - 1] == _LIBRARY_FOLDER and part in _SYNCED_LIBRARY_FOLDERS:
+            # CloudStorage holds one folder per drive; iCloud is one drive.
+            depth = index + 2 if part == _CLOUD_STORAGE_FOLDER else index + 1
+            return Path(*folder.parts[:depth])
+    return None
+
+
+def unknown_drive(folder: Path) -> Path | None:
+    """Return the root of a Windows letter that is no disk, share nor substituted folder.
+
+    A cloud drive takes such a letter. A letter without a device is left to the other
+    checks, and nothing is read on the drive.
+    """
+    if _platform() != "win32":
+        return None
+    drive = PureWindowsPath(folder).drive
+    if len(drive) != _LETTER_DRIVE_CHARS or not drive.endswith(":"):
+        return None
+    device = _query_device(drive.upper())
+    if device is None or _VOLUME_DEVICE.fullmatch(device) or device.startswith(_SUBSTITUTE_PREFIX):
+        return None
+    root = Path(f"{drive.upper()}\\")
+    return None if root in _drives_of_type(_DRIVE_REMOTE) else root
 
 
 def _windows_known_folder(folder_id: str) -> Path | None:

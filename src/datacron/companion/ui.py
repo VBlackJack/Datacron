@@ -3332,9 +3332,15 @@ function leftOutSentences(out) {
   });
 }
 
+// What an update could not do: notes left out, and removed words still in the index file.
+function syncProblems(out) {
+  return leftOutSentences(out)
+    .concat(out.words_left ? [i18nText("vaults.words_left")] : []);
+}
+
 function announceSync(out, stale) {
   const reindexed = Number((out.stats || {}).reindexed_notes || 0);
-  const problems = leftOutSentences(out);
+  const problems = syncProblems(out);
   setStatus([pluralText("vaults.sync_done", reindexed, { mode: syncModeLabel(out.mode) }),
     ...problems, stale].filter(Boolean).join(" "), problems.length > 0 && "warn");
 }
@@ -3359,6 +3365,7 @@ function renderSync(out) {
   box.replaceChildren();
   appendRows(box, null, [[i18nText("vaults.result_mode"), syncModeLabel(out.mode)]]);
   appendRows(box, i18nText("vaults.result_stats"), syncStatRows(out));
+  if (out.words_left) appendSentence(box, i18nText("vaults.words_left"));
   leftOutNotes(out).forEach(({ kind, report }) => {
     const hidden = report.count - report.paths.length;
     appendList(box, i18nText("vaults.sync_" + kind + "_title"),
@@ -8391,7 +8398,7 @@ async function indexSavedVault(created) {
     } else if (!stale) {
       first = pluralText("vaults.saved_indexed", notes, {});
     }
-    const problems = leftOutSentences(out);
+    const problems = syncProblems(out);
     return { text: [first, ...problems, stale].filter(Boolean).join(" "),
       failed: problems.length > 0 && "warn" };
   } catch (err) {
@@ -8417,7 +8424,7 @@ async function saveSettings() {
     const { out, stale } = await updateIndex();
     const first = stale ? i18nText("vaults.index_updated_uncounted")
       : pluralText("vaults.index_updated", APP_STATE.readiness.index_stats.note_count, {});
-    const problems = leftOutSentences(out);
+    const problems = syncProblems(out);
     // A warning when this reload failed after the one of the save already had.
     failed = failed || (problems.length > 0 || (saved.stale && stale) ? "warn" : false);
     update = [first, ...problems, stale].filter(Boolean).join(" ");

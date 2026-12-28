@@ -218,11 +218,12 @@ and the page says why; empty the field and press **Enter** to use the list again
 **The new folder** is `Datacron` in your home folder, or `Datacron 2` and so on when that name is
 taken. The notes are in `notes` and, for a copy that has a separate memory, what the assistants
 remember is in `memory`. The panel refuses a folder that is not new or empty, that is inside a
-folder in use, on a network share (Windows), on the removable disk of the copy, or in a folder that
-has the name of a drive sent to the internet: OneDrive, Google Drive, Proton Drive, Dropbox,
-Nextcloud, iCloud Drive and a few others. It cannot recognise them all: do not give a folder that
-another program sends to the internet. On a Mac, Desktop and Documents are such folders when iCloud
-keeps them.
+folder in use, on a network share (Windows), on the removable disk of the copy, on a Windows drive
+letter that is not a disk, or in a folder that has the name of a drive sent to the internet:
+OneDrive, Google Drive, Proton Drive, Dropbox, Nextcloud, iCloud Drive, pCloud Drive, kDrive and a
+few others. It knows them by their name, so it cannot recognise them all, for example a folder that
+was renamed: choose a folder that stays on this computer. On a Mac, Desktop and Documents are sent
+to the internet when iCloud keeps them.
 
 **After Use these notes**, the panel uses these folders and updates its search index. Connect your
 AI assistants on the **MCP Clients** page, including those that were already connected to another
@@ -263,8 +264,8 @@ and Linux): you can delete that unfinished `Datacron` folder once your notes are
 ### Notes put back into a folder sent to the internet
 
 Up to version 2026.1226.00, the panel could accept a new folder in Google Drive, Proton Drive,
-Dropbox, Nextcloud, iCloud Drive or another drive of this kind. Your notes can be read there. If the
-page still offers **Use these notes** for that folder, do not press it. Bring your notes back to
+Dropbox, Nextcloud, iCloud Drive or another drive of this kind. The command `datacron import` could
+also do so, up to version 2026.1227.00. Your notes can be read there. If the page still offers **Use these notes** for that folder, do not press it. Bring your notes back to
 this computer:
 
 1. Close your AI assistants and Datacron.
@@ -489,6 +490,9 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
 
+   **Choose new folders that stay on this computer.** `import` refuses a folder that looks sent to
+   the internet: see [Folders sent to the internet](#folders-sent-to-the-internet).
+
    On Windows, `import` refuses a target in which a folder name ends with a space or a dot, whether
    that folder exists or not: other programs would drop it and open the folder beside it.
 
@@ -542,6 +546,30 @@ folders: the import creates both for every restored repository.
 you trust the author of the archive**: a git configuration or a hook can start a program. Nothing is
 refused.
 
+### Folders sent to the internet
+
+Your notes are written readable. In a folder sent to the internet, they could be read there. So
+`datacron import` refuses a target that looks like one, with `--dry-run` too, for `--vault` and for
+`--memory-vault`. Nothing is created. **Run it again with a new folder that stays on this computer.**
+
+It refuses:
+
+- a OneDrive folder;
+- a folder with the name of another drive: Google Drive (also `My Drive` or `Mon Drive`), Proton
+  Drive, Dropbox, Nextcloud, iCloud Drive, pCloud Drive, kDrive, and on a Mac the folders under
+  `Library/CloudStorage` and `Library/Mobile Documents`;
+- a link that leads to one of these folders;
+- on Windows, a drive letter that Datacron does not recognise as a disk, such as the letter that
+  Google Drive or pCloud adds.
+
+It knows these drives by their name. It does not see a folder that was renamed, nor, on a Mac,
+Desktop and Documents when iCloud keeps them. No refusal does not prove that a folder stays on this
+computer. A network share is accepted when its path holds none of these names.
+
+If you know that the folder can receive your notes, add `--allow-online`: the import restores there
+anyway, and your notes can be read there. A script that imports into such a folder needs this option
+now.
+
 ## Regular backups
 
 ### 1. Choose where they go
@@ -587,9 +615,37 @@ reused drive letter never receives a backup by mistake. To use a folder that los
 
 ### 2. Synced folders
 
-For a backup, the command line recognises **OneDrive** folders only. For any other synced folder
-(another cloud client, a redirected folder), `configure` says it treats it as an ordinary folder:
-add `--synced`.
+**If a program sends the folder to the internet, treat it as synced.** `configure` recognises:
+
+- **OneDrive** folders, and on a Mac the folders under `Library/CloudStorage` and
+  `Library/Mobile Documents`. They are always synced.
+- **Other drives, by the name of the folder**: Google Drive, Proton Drive, Dropbox (also
+  `Dropbox (Team)` or `Team Dropbox`), Nextcloud, iCloud Drive, pCloud Drive, kDrive.
+
+It does not recognise a folder that was renamed, a network share, the drive letter that a cloud
+program adds, a folder named `My Drive` on its own, or, on a Mac, Desktop and Documents when iCloud
+keeps them. For these, and for any other synced folder, `configure` says it treats it as an ordinary
+folder: add `--synced`.
+
+For a drive other than OneDrive:
+
+| How you run `configure` | What happens |
+|---|---|
+| In a terminal | It asks the same questions as for OneDrive. |
+| Without a terminal, or with `--yes` | The choice is saved as for an ordinary folder, with a warning: each archive then goes there complete and not encrypted. Run `configure` again with `--synced`. |
+| With `--synced` or `--acknowledge-cleartext` | The folder is synced. |
+| With `--not-synced` | For a folder that only has such a name and stays on this computer. Datacron remembers it for this folder. |
+
+`--not-synced` never changes a OneDrive folder, nor these two folders of a Mac.
+
+**If your backups already go to such a folder** and it was never accepted, the daily backup goes on
+as before. The Companion card now says that nothing is sent from there until you accept it. Do one
+of these:
+
+- the folder is sent to the internet: on the card, click **See what would be sent**, or run
+  `configure` with `--synced`;
+- it stays on this computer: run `configure` with `--not-synced`, with the same `--vault` and
+  `--memory-vault` options as before.
 
 The archives of a regular backup are not encrypted, and people who administer the account that holds the folder can read
 them. `configure` says so once and asks for confirmation, or takes `--acknowledge-cleartext`. It
@@ -719,7 +775,9 @@ The backup card always says where the backups go.
    example) is not proposed.
 3. Read what would be saved.
 4. For a folder that is not recognised as synced, answer whether a program sends it to the
-   internet. **Yes** treats it as a synced folder.
+   internet. **Yes** treats it as a synced folder. The names of the other drives are recognised too
+   (see [Synced folders](#2-synced-folders)). A folder that you declared as staying on this computer
+   with `--not-synced` gets the question again, with your answer.
 5. For a synced folder, tick the box that accepts unencrypted archives there. It is never ticked in
    advance, and a yes given for one folder does not count for another.
 6. Click **Use this folder**. Nothing is backed up yet: click **Back up now**.
@@ -746,8 +804,8 @@ from the last one that succeeded. When you set your own interval, the list shows
 
 **Another disk in the same place** is taken as another folder: the review says that the recorded
 archives are not in it, and they stay listed for the disk that holds them. A folder that the
-Companion knows as synced, such as one under `Library/CloudStorage`, and that was never accepted
-receives nothing from **Back up now** until you accept it on the card.
+Companion knows as synced, such as one under `Library/CloudStorage` or one with the name of an
+online drive, and that was never accepted receives nothing from **Back up now** until you accept it on the card.
 
 #### Which copy to restore
 

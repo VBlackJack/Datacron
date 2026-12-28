@@ -206,6 +206,24 @@ the indexed chunk and retains the normal stale-source checks. Stored chunk IDs,
 note bytes and hashes are unchanged. Synthesized search snippets cannot reinsert
 the protected heading through their context labels.
 
+## Text removed from a note
+
+When you remove text from a note, the search index is brought up to date in two steps.
+
+- The next indexing of the note erases the old passage from the index file.
+- Single words of that passage, and with some effort their order, can stay in the search part of the
+  index until `datacron index` is run, or **Update the index** in the Companion. Reading a note and
+  writes by an assistant do not run this cleanup. If another program is using the index, the command
+  or the panel says so: close your AI assistants and run it again. A damaged index is not
+  cleaned: rebuild it with `datacron reindex`.
+
+**Text removed before this version** can still be in the index file. Close your AI assistants, then
+run `datacron reindex` once, or click **Rebuild the whole index** on the **Vaults & Index** page. If
+your memory has its own vault, give `--memory-vault` as well.
+
+This covers the search index only. The note history and the backups keep earlier text by design, and
+so do git histories. If the removed text was a password or a key, change it.
+
 ## Backup archives
 
 `datacron export` and `datacron backup` write ZIP archives that are **not encrypted**. Only the

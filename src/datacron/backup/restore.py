@@ -33,6 +33,7 @@ from uuid import uuid4
 
 from datacron.backup import BackupError
 from datacron.backup.archive import Manifest, Opener, extract_archive, verify_archive
+from datacron.backup.destinations import drive_by_name, unknown_drive
 from datacron.backup.layout import (
     DOCS_ROLE,
     LAYOUT_DUAL,
@@ -160,6 +161,41 @@ def _checked_target(target: Path, live_roots: Sequence[Path]) -> Path:
     return resolved
 
 
+def _refuse_online(target: Path) -> None:
+    """Refuse a folder that seems sent to the internet, typed or once links are followed.
+
+    A path that cannot be resolved is left to the checks of the target.
+    """
+    try:
+        typed = target.expanduser()
+    except RuntimeError:
+        return
+    # A ".." may leave the folder a name stands for: only the resolved path can tell.
+    online = None if ".." in typed.parts else drive_by_name(typed)
+    if online is None:
+        try:
+            resolved = strip_extended_length_prefix(openable_path(typed).resolve())
+        except (OSError, RuntimeError, ValueError):
+            return
+        online = drive_by_name(resolved)
+        if online is None:
+            drive = unknown_drive(resolved)
+            if drive is None:
+                return
+            raise BackupError(
+                "backup.error.target_unknown_drive", path=str(typed), drive=str(drive)
+            )
+    raise BackupError("backup.error.target_online", path=str(typed), online=str(online))
+
+
+def _refuse_online_targets(vault: Path, memory_vault: Path | None, *, allowed: bool) -> None:
+    if allowed:
+        return
+    _refuse_online(vault)
+    if memory_vault is not None:
+        _refuse_online(memory_vault)
+
+
 def _refuse_trailing_names(target: Path) -> None:
     """Refuse on Windows a folder name that ends with a space or a dot.
 
@@ -282,6 +318,7 @@ def import_archive(
     move_seconds: float = 0.0,
     between_moves: Callable[[], None] = _go_on,
     opener: Opener | None = None,
+    allow_online: bool = False,
 ) -> ImportResult:
     """Verify ``archive`` and restore it into empty or missing folders.
 
@@ -291,9 +328,11 @@ def import_archive(
     the move into place and between two of its tries; ``check`` and ``between_moves``
     may raise to stop. A move that the system refuses is tried again for
     ``move_seconds``. ``opener``, when given, is read by both passes in place of
-    ``archive``, which only names it.
+    ``archive``, which only names it. A folder that seems sent to the internet is
+    refused unless ``allow_online``.
     """
     ensure_writable(settings)
+    _refuse_online_targets(vault, memory_vault, allowed=allow_online)
     source = archive.expanduser().resolve()
     # Given only when asked for: without it, both passes are called as they always were.
     asked = (("check", check), ("on_file", on_file), ("opener", opener))

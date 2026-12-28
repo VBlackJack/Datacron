@@ -69,6 +69,8 @@ from datacron.backup.destinations import (
     Suggestion,
     is_network_path,
     is_synced,
+    is_synced_by_system,
+    is_synced_for_panel,
     require_marked,
     resolve_destination,
     same_volume,
@@ -644,6 +646,9 @@ def import_command(
         ),
     ] = CLIENT_NONE,
     dry_run: Annotated[bool, typer.Option("--dry-run", help=t("cli.backup.dry_run_help"))] = False,
+    allow_online: Annotated[
+        bool, typer.Option("--allow-online", help=t("cli.backup.allow_online_help"))
+    ] = False,
     as_json: JsonOption = False,
 ) -> None:
     """Restore an archive into empty or missing folders and rebuild the index."""
@@ -657,7 +662,13 @@ def import_command(
         progress = _progress(quiet=as_json)
         progress("checking" if dry_run else "restoring")
         result = import_archive(
-            archive, vault, memory_vault, settings, dry_run=dry_run, live_roots=live_roots()
+            archive,
+            vault,
+            memory_vault,
+            settings,
+            dry_run=dry_run,
+            live_roots=live_roots(),
+            allow_online=allow_online,
         )
         manifest = result.manifest
         notes: int | None = None
@@ -956,7 +967,14 @@ def configure_command(
         kept = kept_options(held, known, force_synced, with_history, interval_hours, include_docs)
         with_history = kept.with_history
         interval_hours = kept.interval_hours
-        synced = kept.synced or is_synced(folder)
+        synced, declared_local, unsure = _sent_online(
+            folder,
+            stored=kept.synced,
+            option=force_synced,
+            declared=held is not None and known and held.declared_local,
+            acknowledge=acknowledge,
+            assume_yes=assume_yes,
+        )
         sources = _with_documents(sources, kept.include_documents, asked=include_docs)
         local_refused = synced and not with_history and local_copy_refused(key, roots)
         _say_what_a_run_takes(
@@ -974,7 +992,7 @@ def configure_command(
             path = str(local_backups_dir(key))
             notices.append(Notice("backup.notice.local_copy_refused", {"path": path}))
         _warn(notices)
-        _say_kind_of_folder(folder, sources, synced=synced)
+        _say_kind_of_folder(folder, sources, synced=synced, unsure=unsure)
         _confirm_picked(folder, picked=picked and not assume_yes)
         if unreadable:
             _set_aside_unreadable()
@@ -989,6 +1007,7 @@ def configure_command(
             sources.include_documents,
             histories,
             None if held is None else held.reminder_days,
+            declared_local,
         )
         profile = store_choice(
             key,
@@ -1068,8 +1087,35 @@ def _checked_folder(
     return checked_folder(folder, roots)
 
 
-def _say_kind_of_folder(folder: Path, sources: VaultSources, *, synced: bool) -> None:
-    if not synced:
+def _sent_online(
+    folder: Path,
+    *,
+    stored: bool,
+    option: bool | None,
+    declared: bool,
+    acknowledge: bool,
+    assume_yes: bool,
+) -> tuple[bool, bool, bool]:
+    """Tell whether ``folder`` is synced, was declared local, or is only named so.
+
+    A folder that only its name says is sent online is for the person to decide. Where
+    the system itself syncs, no declaration counts.
+    """
+    synced = stored or is_synced(folder)
+    if synced or not is_synced_for_panel(folder):
+        return synced, False, False
+    system = is_synced_by_system(folder)
+    if not system and (option is False or (declared and not acknowledge)):
+        return False, True, False
+    if option is False or acknowledge or (_interactive() and not assume_yes):
+        return True, False, False
+    return False, False, True
+
+
+def _say_kind_of_folder(folder: Path, sources: VaultSources, *, synced: bool, unsure: bool) -> None:
+    if unsure:
+        _warn([Notice("backup.notice.looks_online", {"path": str(folder)})])
+    elif not synced:
         typer.echo(t("cli.backup.treated_as_ordinary", path=folder))
     if same_volume(folder, sources.memory_base):
         _warn([Notice("backup.notice.same_volume", {"path": str(folder)})])

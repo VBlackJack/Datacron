@@ -37,6 +37,7 @@ from typing import Any, Final, Literal, TypeVar, cast
 
 import yaml
 
+from datacron.backup.drive_names import KNOWN_DRIVE_FOLDERS
 from datacron.bootstrap import BootstrapResult, initialize_vault
 from datacron.config_contract import (
     ConfigPendingBatchError,
@@ -241,21 +242,7 @@ _WM_SETTINGCHANGE: Final[int] = 0x001A
 _SMTO_ABORTIFHUNG: Final[int] = 0x0002
 _BROADCAST_TIMEOUT_MS: Final[int] = 5000
 
-_KNOWN_SYNC_PATH_PARTS: Final[frozenset[str]] = frozenset(
-    {
-        "dropbox",
-        "google drive",
-        "icloud drive",
-        "iclouddrive",
-        "kdrive",
-        "nextcloud",
-        "onedrive",
-        "pcloud drive",
-        "pclouddrive",
-        "proton drive",
-        "syncthing",
-    }
-)
+_KNOWN_SYNC_PATH_PARTS: Final[frozenset[str]] = KNOWN_DRIVE_FOLDERS | {"onedrive", "syncthing"}
 
 _MCP_SERVER_KEY: Final[str] = "datacron"
 
