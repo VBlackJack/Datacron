@@ -525,6 +525,43 @@ def _stop_tree(process: subprocess.Popen[bytes]) -> None:
     process.wait(timeout=_DIAGNOSTIC_SECONDS)
 
 
+@contextlib.contextmanager
+def _awaited_ends(processes: list[int]) -> Iterator[list[int]]:
+    """Wait, after the block that stops them, until ``processes`` have ended.
+
+    Windows ends a stopped process after the call that stopped it has returned,
+    so it can still write a file. Each handle is opened before the stop, which
+    keeps its id from being given to another process. The list yielded receives
+    the ids still running at the deadline.
+    """
+    running: list[int] = []
+    if sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        synchronize = 0x00100000
+        held: list[tuple[int, int]] = []
+        try:
+            for process in processes:
+                handle = kernel32.OpenProcess(synchronize, False, process)
+                if handle:
+                    held.append((process, handle))
+            yield running
+            deadline = time.monotonic() + _DIAGNOSTIC_SECONDS
+            for process, handle in held:
+                left = max(0, int((deadline - time.monotonic()) * 1000))
+                if kernel32.WaitForSingleObject(handle, left) != 0:  # not WAIT_OBJECT_0
+                    running.append(process)
+        finally:
+            for _process, handle in held:
+                kernel32.CloseHandle(handle)
+    else:
+        yield running
+
+
 def _describe_and_stop(
     context: Context,
     process: subprocess.Popen[bytes],
@@ -567,12 +604,16 @@ def _describe_and_stop(
             _say(f"{named} window {window['title']!r}: {window['texts']}")
         context.note_progress(command, record["log_tail"])
     finally:
-        _stop_tree(process)
-        # A child whose parent had already exited is not reached through the tree.
-        for item in tree:
-            if item["ProcessId"] != process.pid:
+        others = [item["ProcessId"] for item in tree if item["ProcessId"] != process.pid]
+        with _awaited_ends(others) as running:
+            _stop_tree(process)
+            # A child whose parent had already exited is not reached through the tree.
+            for other in others:
                 with contextlib.suppress(OSError):
-                    os.kill(item["ProcessId"], signal.SIGTERM)
+                    os.kill(other, signal.SIGTERM)
+        if running:
+            record["still_running"] = running
+            _say(f"{named} still running after {_DIAGNOSTIC_SECONDS} s: processes {running}")
     return record
 
 

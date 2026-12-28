@@ -20,6 +20,7 @@ installed.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -28,8 +29,9 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
@@ -642,3 +644,120 @@ def test_a_report_that_cannot_be_written_does_not_stop_the_scenarios(
     assert content["first"]["passed"]
     assert content["second"]["passed"]
     assert "could not be written yet" in capsys.readouterr().out
+
+
+@contextlib.contextmanager
+def _parent_and_child() -> Iterator[tuple[subprocess.Popen[str], int, Callable[[], bool]]]:
+    """Start a parent and its child, both asleep, and stop both whatever happens.
+
+    Yields the parent, the id of the child and whether the child has ended. The
+    base interpreter is used: a virtual environment's launcher would add a
+    process of its own, which ends its children by itself.
+    """
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        python = getattr(sys, "_base_executable", sys.executable)
+        sleeping = f"import time; time.sleep({_STAND_IN_SECONDS})"
+        starting = (
+            "import subprocess, sys, time\n"
+            f"child = subprocess.Popen([sys.executable, '-I', '-c', {sleeping!r}],"
+            " stdout=subprocess.DEVNULL)\n"
+            "print(child.pid, flush=True)\n"
+            f"time.sleep({_STAND_IN_SECONDS})\n"
+        )
+        parent = subprocess.Popen([python, "-I", "-c", starting], stdout=subprocess.PIPE, text=True)
+        handle = None
+        try:
+            assert parent.stdout is not None
+            child = int(parent.stdout.readline())
+            # SYNCHRONIZE and PROCESS_TERMINATE: the handle also serves the clean-up.
+            handle = kernel32.OpenProcess(0x00100001, False, child)
+            assert handle
+
+            def ended() -> bool:
+                return bool(kernel32.WaitForSingleObject(handle, 0) == 0)
+
+            yield parent, child, ended
+        finally:
+            if handle:
+                kernel32.TerminateProcess(handle, 1)
+                kernel32.WaitForSingleObject(handle, _LIMIT_SECONDS * 1000)
+                kernel32.CloseHandle(handle)
+            parent.kill()
+            parent.communicate(timeout=_LIMIT_SECONDS)
+    else:
+        raise RuntimeError("Windows only")
+
+
+def _stop_only_the_root(
+    module: ModuleType, monkeypatch: pytest.MonkeyPatch, parent: int, child: int
+) -> None:
+    """Stand in for the tree listing, and for a stop that reaches the root alone."""
+
+    def root_alone(process: subprocess.Popen[bytes]) -> None:
+        process.kill()
+        process.wait(timeout=_LIMIT_SECONDS)
+
+    monkeypatch.setattr(module, "_desktop", _BoxDesktop)
+    monkeypatch.setattr(
+        module,
+        "_process_tree",
+        lambda _root: [{"ProcessId": item, "CommandLine": "python"} for item in (parent, child)],
+    )
+    monkeypatch.setattr(module, "_stop_tree", root_alone)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ends a process asynchronously")
+def test_a_stop_does_not_return_while_a_descendant_is_alive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+    real_kill = os.kill
+    timers: list[threading.Timer] = []
+
+    def later(process: int, number: int) -> None:
+        timers.append(threading.Timer(1.0, real_kill, (process, number)))
+        timers[-1].start()
+
+    with _parent_and_child() as (parent, child, ended):
+        _stop_only_the_root(module, monkeypatch, parent.pid, child)
+        monkeypatch.setattr(module.os, "kill", later)
+        try:
+            record = module._describe_and_stop(
+                _context(module, tmp_path), parent, "setup.exe", None, "stuck"
+            )
+            assert ended(), "the child is still running"
+            assert "still_running" not in record
+        finally:
+            for timer in timers:
+                timer.cancel()
+                timer.join()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ends a process asynchronously")
+def test_a_descendant_that_outlives_the_deadline_is_recorded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _module()
+    monkeypatch.setattr(module, "_DIAGNOSTIC_SECONDS", 1)
+
+    with _parent_and_child() as (parent, child, ended):
+        _stop_only_the_root(module, monkeypatch, parent.pid, child)
+        monkeypatch.setattr(module.os, "kill", lambda _process, _number: None)
+
+        record = module._describe_and_stop(
+            _context(module, tmp_path), parent, "setup.exe", None, "stuck"
+        )
+
+        assert record["still_running"] == [child]
+        assert not ended()
+        assert f"still running after 1 s: processes [{child}]" in capsys.readouterr().out
