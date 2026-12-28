@@ -22,11 +22,11 @@ import stat
 import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, NoReturn, TypeVar, final
+from typing import BinaryIO, Final, NoReturn, TypeVar, final
 from uuid import uuid4
 
 if sys.platform == "win32":
@@ -66,6 +66,7 @@ __all__ = [
     "hold_advisory_lock",
     "is_os_metadata_file",
     "lock_advisory_handle",
+    "make_private",
     "probe_directory_durability",
     "read_bytes_with_windows_retry",
     "replace_with_windows_retry",
@@ -79,6 +80,7 @@ __all__ = [
 _LOGGER = get_logger(__name__)
 _T = TypeVar("_T")
 _WINDOWS_MAX_PATH: Final[int] = 32768
+_PRIVATE_FILE_MODE: Final[int] = 0o600
 # Shared by both sides of the same race: a Windows atomic replace and a read of
 # the destination it is replacing report the identical transient codes.
 _WINDOWS_TRANSIENT_SHARING_ERRORS: Final[frozenset[int]] = frozenset({5, 32, 33})
@@ -172,6 +174,13 @@ def is_os_metadata_file(path: Path) -> bool:
     return True
 
 
+def make_private(path: Path) -> None:
+    """Leave a file Datacron has just created to its owner; Windows keeps its own rights."""
+    # A disk that keeps no rights must not turn a finished write into a failure.
+    with suppress(OSError):
+        os.chmod(path, _PRIVATE_FILE_MODE)
+
+
 @contextmanager
 def _errors_name_plain_paths() -> Iterator[None]:
     """Keep the extended-length prefix of a temporary file out of a raised error."""
@@ -200,7 +209,8 @@ def atomic_durable_write(
     temp_path = _temporary_sibling(path)
     _inject(fault_injector, "before_temp_open")
     try:
-        with temp_path.open("xb") as temp_file:
+        opened_mode = _permission_bits(path)
+        with _open_replacement(temp_path, private=opened_mode is not None) as temp_file:
             _inject(fault_injector, "after_temp_open")
             temp_file.write(data)
             _inject(fault_injector, "after_temp_write")
@@ -209,7 +219,7 @@ def atomic_durable_write(
             os.fsync(temp_file.fileno())
             _inject(fault_injector, "after_temp_fsync")
 
-        _copy_permission_bits(path, temp_path)
+        _copy_permission_bits(path, temp_path, opened_mode)
         _replace_with_windows_retry(temp_path, path)
         _inject(fault_injector, "after_replace")
         if not _flush_directory_or_false(path.parent):
@@ -262,26 +272,53 @@ def _temporary_sibling(path: Path) -> Path:
     return openable_path(path.with_name(f".{path.name}.{uuid4().hex}.tmp"))
 
 
-def _copy_permission_bits(original: Path, replacement: Path) -> None:
-    """Give ``replacement`` the permission bits of the file it is about to replace.
+def _permission_bits(path: Path) -> int | None:
+    """Return the permission bits of ``path``, or ``None`` when there are none to keep.
 
-    The temporary file is created with the process umask, so replacing a private
-    file widened it: a 0600 ``~/.claude.json``, which holds account credentials
-    and other servers' tokens, came back 0644 and readable by every local user
-    after ``datacron setup``. A missing original keeps the umask default.
-
-    Windows is left alone: its mode bits only carry the read-only flag, which
+    Windows has none to keep: its mode bits only carry the read-only flag, which
     already refuses the replace, and ACLs are inherited from the directory.
     """
     # A local ``str`` keeps mypy from reading the rest as dead code on Windows.
     platform = sys.platform
     if platform == "win32":
-        return
+        return None
     try:
-        mode = stat.S_IMODE(original.stat().st_mode)
+        return stat.S_IMODE(path.stat().st_mode)
     except FileNotFoundError:
-        return
-    os.chmod(replacement, mode)
+        return None
+
+
+def _open_replacement(temp_path: Path, *, private: bool) -> BinaryIO:
+    """Create the temporary file, closed to others while it is filled if ``private``.
+
+    The rights of an existing original are only copied once the content is
+    written, and until then a private file could be read under the umask rights.
+    A file that does not exist yet keeps the umask default, as every new note does.
+    """
+    if private:
+        return open(temp_path, "xb", opener=_open_private)
+    return temp_path.open("xb")
+
+
+def _open_private(name: str, flags: int) -> int:
+    return os.open(name, flags, _PRIVATE_FILE_MODE)
+
+
+def _copy_permission_bits(original: Path, replacement: Path, opened_mode: int | None) -> None:
+    """Give ``replacement`` the permission bits of the file it is about to replace.
+
+    Without this a replacement changes the rights: a new file gets the umask ones,
+    which widened a 0600 ``~/.claude.json``, holding account credentials and other
+    servers' tokens, after ``datacron setup``, and the temporary file of an
+    existing one is created private. ``opened_mode`` stands in when the original
+    disappears while the content is written. A file that never existed keeps the
+    umask default.
+    """
+    mode = _permission_bits(original)
+    if mode is None:
+        mode = opened_mode
+    if mode is not None:
+        os.chmod(replacement, mode)
 
 
 def _is_transient_sharing_error(exc: OSError) -> bool:

@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -52,6 +53,7 @@ __all__ = [
 BACKUP_SUFFIX: Final[str] = ".datacron-backup"
 # How many dated copies stay beside the first one, which is never replaced or pruned.
 DATED_BACKUPS_KEPT: Final[int] = 5
+_PRIVATE_FILE_MODE: Final[int] = 0o600
 _BACKUP_TIMESTAMP: Final[str] = "%Y%m%dT%H%M%S%fZ"
 _BACKUP_TIMESTAMP_PATTERN: Final[str] = r"\.\d{8}T\d{12}Z(-\d+)?"
 _FILE_ATTRIBUTE_REPARSE_POINT: Final[int] = FILE_ATTRIBUTE_REPARSE_POINT
@@ -163,6 +165,11 @@ def keep_backup(path: Path, first: Path | None = None) -> Path:
         while os.path.lexists(target):
             attempt += 1
             target = first.with_name(f"{first.name}.{stamp}-{attempt}")
+    # ``copy2`` sets the mode after the content, so a private file would be readable
+    # in between. Windows takes the rights of the folder instead.
+    platform = sys.platform
+    if platform != "win32":
+        os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _PRIVATE_FILE_MODE))
     try:
         shutil.copy2(path, target)
     except OSError:
