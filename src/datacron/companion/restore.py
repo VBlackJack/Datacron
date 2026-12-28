@@ -217,6 +217,7 @@ from datacron.backup.destinations import (
     disk_label,
     disks_in_reach,
     downloads_folder,
+    drive_by_name,
     is_network_path,
     on_disk_volume,
 )
@@ -310,9 +311,6 @@ _NEW_FOLDER: Final[str] = "Datacron"
 _NEW_FOLDER_NAME: Final[re.Pattern[str]] = re.compile(rf"{_NEW_FOLDER}(?: [1-9]\d*)?")
 # Where the emergency copy and the regular backups of a disk are, matched folded.
 _COPY_FOLDER_PREFIX: Final[str] = "datacron "
-# Folders of a drive that only a restore refuses, matched folded: what Google Drive names the
-# one of the files it keeps on the computer, and the one of pCloud on a Mac.
-_RESTORE_DRIVE_FOLDERS: Final[frozenset[str]] = frozenset({"my drive", "mon drive", "pcloud drive"})
 _NOTES_NAME: Final[str] = "notes"
 _MEMORY_NAME: Final[str] = "memory"
 _NOTE_SUFFIX: Final[str] = ".md"
@@ -346,7 +344,9 @@ _TARGET_REFUSALS: Final[frozenset[str]] = frozenset(
         "backup.error.outside_allowed_roots",
         "backup.error.target_in_vault",
         "backup.error.target_not_empty",
+        "backup.error.target_online",
         "backup.error.target_trailing",
+        "backup.error.target_unknown_drive",
         "backup.error.target_unsafe",
         "backup.error.targets_overlap",
     }
@@ -1162,13 +1162,7 @@ def _off_disk(path: Path) -> bool:
 
 def _drive_of(folder: Path) -> Path | None:
     """Return the folder of the drive that uploads ``folder``, ``None`` when none is known."""
-    root = account_root(folder)
-    if root is not None:
-        return root
-    for index, part in enumerate(folder.parts):
-        if part.casefold() in _RESTORE_DRIVE_FOLDERS:
-            return Path(*folder.parts[: index + 1])
-    return None
+    return account_root(folder) or drive_by_name(folder)
 
 
 def _cannot_receive(root: Path) -> bool:

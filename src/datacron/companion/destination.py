@@ -61,8 +61,10 @@ from datacron.backup.destinations import (
     KIND_REMOVABLE,
     bounded_look,
     check_destination,
+    counts_as_synced,
     disk_label,
     is_network_path,
+    is_synced_by_system,
     is_synced_for_panel,
     mark_destination,
     marker_of,
@@ -399,6 +401,8 @@ class _Chosen:
     local_refused: bool
     # Read only for a synced folder, and then always said.
     git: bool | None
+    # The name says the folder is sent online, and the person said that it is not.
+    declared_local: bool
 
     @property
     def other_disk(self) -> bool:
@@ -460,8 +464,13 @@ def _gather(vault_root: Path, memory_root: Path | None, request: _Request, local
     folder = str(spot.folder)
     answered = request.answered_for == folder
     uploads = request.uploads if answered else None
-    recognised = is_synced_for_panel(spot.folder)
     known = held is not None and held.destination == folder and not _is_other_disk(held, spot)
+    declared_local = (
+        held is not None and known and held.declared_local and not is_synced_by_system(spot.folder)
+    )
+    if declared_local and uploads is None:
+        uploads = False  # the stored answer, shown with its question
+    recognised = counts_as_synced(spot.folder, declared_local=declared_local)
     # A folder declared synced stays so until an answer given for it says otherwise.
     declared = held is not None and known and held.synced
     synced = recognised or (declared if uploads is None else uploads)
@@ -488,6 +497,7 @@ def _gather(vault_root: Path, memory_root: Path | None, request: _Request, local
         interval_hours=kept.interval_hours,
         local_refused=local_refused,
         git=holds_git_history(sources) if synced else None,
+        declared_local=declared_local and not synced,
     )
 
 
@@ -667,6 +677,7 @@ def _store(chosen: _Chosen, locale: str) -> None:
                     include_documents=chosen.sources.include_documents,
                     git_acknowledged=histories,
                     reminder_days=DEFAULT_REMINDER_DAYS if held is None else held.reminder_days,
+                    declared_local=chosen.declared_local,
                 )
                 store_choice(
                     chosen.key,
@@ -865,7 +876,8 @@ async def list_backup_destinations(
         if found is None
         else {
             "path": found[1].destination,
-            "synced": found[1].synced or is_synced_for_panel(Path(found[1].destination)),
+            "synced": found[1].synced
+            or counts_as_synced(Path(found[1].destination), declared_local=found[1].declared_local),
         },
         "rows": rows,
         "refused": refused,

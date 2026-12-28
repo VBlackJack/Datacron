@@ -40,7 +40,12 @@ from datacron.backup.archive import (
     verify_archive,
     write_archive,
 )
-from datacron.backup.destinations import check_destination, is_synced, require_marked
+from datacron.backup.destinations import (
+    check_destination,
+    is_synced,
+    is_synced_for_panel,
+    require_marked,
+)
 from datacron.backup.layout import VaultSources, discover_sources, ensure_writable
 from datacron.backup.leftovers import temporary_folder
 from datacron.backup.rotation import expired
@@ -180,7 +185,7 @@ def export_archive(
         notices = list(snapshot.notices)
         if not include_history:
             notices.extend(_git_history_notices(manifest.files))
-        if include_history and is_synced(target):
+        if include_history and is_synced_for_panel(target):
             notices.append(Notice("backup.notice.export_synced", {"path": str(target)}))
         return manifest, notices, snapshot.documents_left_out
 

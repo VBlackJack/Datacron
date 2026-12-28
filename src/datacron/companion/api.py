@@ -49,9 +49,9 @@ from datacron.backup.configure import local_copy_refused
 from datacron.backup.destinations import (
     ASKED_LOOK_SECONDS,
     FolderLook,
+    counts_as_synced,
     is_network_path,
     is_synced,
-    is_synced_for_panel,
     on_other_disk,
     unreachable_folder,
 )
@@ -1182,6 +1182,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "output_label",
             "sync_done_one",
             "sync_done_other",
+            "words_left",
             "sync_unreadable_one",
             "sync_unreadable_other",
             "sync_undecodable_one",
@@ -3711,7 +3712,7 @@ def _unaccepted(profile: BackupProfile) -> bool:
     """
     folder = Path(profile.destination)
     return (
-        is_synced_for_panel(folder)
+        counts_as_synced(folder, declared_local=profile.declared_local)
         and not (profile.synced or is_synced(folder))
         and not profile.cleartext_acknowledged
     )
@@ -3749,7 +3750,8 @@ def _destination_view(
     return {
         "destination": {
             "path": printable(profile.destination),
-            "synced": profile.synced or is_synced_for_panel(folder),
+            "synced": profile.synced
+            or counts_as_synced(folder, declared_local=profile.declared_local),
             "light": light,
             "local_folder": printable(str(local_backups_dir(key))) if light else None,
         },
@@ -3910,7 +3912,7 @@ async def run_companion_backup(
     eject = (
         outcome.status == STATUS_DONE
         and any(record.kind == KIND_DESTINATION for record in outcome.archives)
-        and not (profile.synced or is_synced_for_panel(folder))
+        and not (profile.synced or counts_as_synced(folder, declared_local=profile.declared_local))
         and await asyncio.to_thread(
             on_other_disk,
             folder,
@@ -4011,9 +4013,11 @@ async def run_companion_sync(
             unreadable_paths=unreadable,
             undecodable_paths=undecodable,
         )
+        words_forgotten = await store.purge_deleted_words()
         return {
             "mode": "incremental",
             "stats": dict(rec_stats),
+            "words_left": not words_forgotten,
             "unreadable": _left_out_notes(unreadable, settings),
             "undecodable": _left_out_notes(undecodable, settings),
         }

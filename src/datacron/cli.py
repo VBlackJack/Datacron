@@ -1984,6 +1984,7 @@ async def _run_index(
                 mtime_gate=True,
                 progress=progress,
             )
+        words_forgotten = await store.purge_deleted_words()
     finally:
         await store.close()
 
@@ -1998,6 +1999,8 @@ async def _run_index(
             duration_ms=duration_ms,
         )
     )
+    if not words_forgotten:
+        typer.secho(t("cli.index.words_left"), fg=typer.colors.YELLOW, err=True)
     _LOGGER.info(
         "cli.index completed (vault=%s reindexed=%d skipped=%d deleted=%d "
         "drop_first=%s duration_ms=%.1f)",

@@ -93,9 +93,17 @@ and that a crash loses only a bounded amount of work the next pass redoes anyway
 # A batch also commits once it has been open this long, so another process waiting
 # for the writer is served well within its busy timeout.
 _BULK_COMMIT_SECONDS: Final[float] = 1.0
-# Free time left after an intermediate batch. A process waiting on the writer retries
+# Free time left after an intermediate batch or purge step. A process waiting on the writer retries
 # at intervals of up to 100 ms, and would miss a shorter gap every time.
 _BULK_PEER_PAUSE_SECONDS: Final[float] = 0.11
+# Purging the words of deleted rows: pages one merge step works on, how long to wait
+# in all for another connection without progress, and the pause between two tries.
+_PURGE_MERGE_PAGES: Final[int] = 1000
+# FTS5 reports a merge step that had nothing left to do as fewer changes than this.
+_PURGE_IDLE_CHANGES: Final[int] = 2
+_PURGE_BUSY_SECONDS: Final[float] = 2.0
+_PURGE_BUSY_PAUSE_SECONDS: Final[float] = 0.1
+_MERGE_FTS_SQL: Final[str] = "INSERT INTO chunks_fts(chunks_fts, rank) VALUES('merge', ?);"
 _BUMP_GENERATION_SQL: Final[str] = (
     "INSERT INTO index_meta(key, value) VALUES ('generation', '1') "
     "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);"
@@ -1056,6 +1064,28 @@ async def _commit_or_rollback(connection: aiosqlite.Connection) -> None:
         raise
 
 
+async def _merge_step(connection: aiosqlite.Connection, pages: int) -> int:
+    """Run one FTS5 merge step in its own transaction; return the rows it changed.
+
+    No busy timeout meanwhile: a step that waited for a reader would hold the writer.
+    """
+    async with connection.execute("PRAGMA busy_timeout;") as cursor:
+        row = await cursor.fetchone()
+    timeout_ms = 0 if row is None else int(row[0])
+    before = connection.total_changes
+    try:
+        await connection.execute("PRAGMA busy_timeout = 0;")
+        await connection.execute("BEGIN IMMEDIATE")
+        await connection.execute(_MERGE_FTS_SQL, (pages,))
+        await connection.commit()
+    except BaseException:
+        await connection.rollback()
+        raise
+    finally:
+        await connection.execute(f"PRAGMA busy_timeout = {timeout_ms};")
+    return connection.total_changes - before
+
+
 async def _has_table(connection: aiosqlite.Connection, name: str) -> bool:
     async with connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?;", (name,)
@@ -1148,6 +1178,9 @@ class SQLiteFTS5Store:
             if read_only:
                 await connection.execute("PRAGMA query_only = ON;")
             else:
+                # Deleted rows are overwritten, not only unlinked: text removed from a
+                # note must not stay readable in the file.
+                await connection.execute("PRAGMA secure_delete = ON;")
                 await self._ensure_schema(connection)
                 await self._migrate_ulid_sidecar(
                     connection,
@@ -1416,6 +1449,47 @@ class SQLiteFTS5Store:
             if held:
                 self._bulk_changed = True
         return held
+
+    async def purge_deleted_words(self) -> bool:
+        """Make the full-text index forget the words of deleted rows.
+
+        FTS5 keeps the terms of a deleted row until its segments are merged, so this
+        merges them all, one short transaction per step, and leaves the generation
+        alone. Returns ``False`` when another connection kept it from finishing. A
+        full text that does not read ends it too, without failing the update that
+        called: a search or a diagnosis is what reports that damage.
+        """
+        # Not the FTS5 'secure-delete' option: it makes writes 4 to 30 times slower
+        # and changes the file format, which older SQLite versions cannot read.
+        connection = self._require_connection()
+        self._require_writable()
+        if self._bulk_commit_every is not None:
+            raise RuntimeError("cannot purge inside a bulk write scope")
+        # A negative first step marks every segment for merging; the next ones do it.
+        pages = -_PURGE_MERGE_PAGES
+        stalled_since: float | None = None
+        while True:
+            try:
+                async with self._write_lock:
+                    changed = await _merge_step(connection, pages)
+            except sqlite3.DatabaseError as exc:
+                if is_index_unreadable(exc):
+                    _LOGGER.warning("Full-text index not purged, it does not read: %s", exc)
+                    return True
+                if not is_index_busy(exc):
+                    raise
+                now = time.monotonic()
+                stalled_since = now if stalled_since is None else stalled_since
+                if now - stalled_since >= _PURGE_BUSY_SECONDS:
+                    return False
+                await asyncio.sleep(_PURGE_BUSY_PAUSE_SECONDS)
+                continue
+            if changed < _PURGE_IDLE_CHANGES:
+                return True
+            stalled_since = None
+            pages = _PURGE_MERGE_PAGES
+            # Outside the lock: a program waiting for the writer gets it here.
+            await asyncio.sleep(_BULK_PEER_PAUSE_SECONDS)
 
     async def search(
         self,

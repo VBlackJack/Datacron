@@ -106,6 +106,8 @@ class Choice:
     git_acknowledged: bool
     # Taken only by a vault that had no backup; a stored one is changed from the card.
     reminder_days: int | None = None
+    # The person said that no program sends this folder, though its name says so.
+    declared_local: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,6 +583,7 @@ def _configured(
     profile.destination_id = chosen.destination_id
     profile.include_documents = chosen.include_documents
     profile.git_acknowledged = chosen.git_acknowledged
+    profile.declared_local = chosen.declared_local
     profile.configured_at = now.isoformat(timespec="seconds")
     profile.write_folders = [str(path) for path in sources.write_folders]
     profile.runbook_vault = None if sources.runbook_vault is None else str(sources.runbook_vault)

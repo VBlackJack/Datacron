@@ -154,6 +154,8 @@ class BackupProfile:
     # Days without a complete backup before the person is reminded; 0 is never, and
     # None leaves the rule of the interval.
     reminder_days: int | None = None
+    # No program sends the destination, the person said, though its name says so.
+    declared_local: bool = False
 
 
 def backup_config_path() -> Path:
@@ -211,7 +213,7 @@ def _stored(profile: BackupProfile) -> dict[str, Any]:
     value = asdict(profile)
     del value[_LEFT_OUT_KEY]
     del value[_REMINDERS_KEY]
-    for name in ("include_documents", "git_acknowledged"):
+    for name in ("include_documents", "git_acknowledged", "declared_local"):
         if not value[name]:
             del value[name]
     for row in value["archives"]:

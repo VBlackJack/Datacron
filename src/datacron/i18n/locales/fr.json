@@ -688,6 +688,7 @@
       "repair_command": "  pour appliquer : datacron ops repair --operation-id {operation_id} --action {action} --expected-disk-hash {disk_hash} --confirm {operation_id}{vault_args}"
     },
     "index": {
+      "words_left": "L'index est à jour, mais un autre programme l'utilisait : des mots retirés de vos notes peuvent encore être dans son fichier. Fermez vos assistants IA, puis relancez datacron index.",
       "help": "Construit ou rafraîchit l'index FTS5 du vault.",
       "progress": "{task.completed:.0f}/{task.total:.0f} notes indexées",
       "done": "{reindexed} notes indexées ({skipped} inchangées, {deleted} supprimées) dans {db_path} ({duration_ms:.0f} ms)",
@@ -798,6 +799,7 @@
       "client_help": "Enregistre aussi le vault restauré auprès de ce client : {choices}.",
       "unknown_client": "Client inconnu '{client}'. Choisissez parmi : {choices}.",
       "dry_run_help": "Contrôle l'archive et les cibles sans rien écrire.",
+      "allow_online_help": "Restaure même dans un dossier qui semble envoyé sur internet : vos notes peuvent y être lues.",
       "destination_help": "Dossier qui reçoit les sauvegardes : dossier local, autre disque, partage réseau ou dossier synchronisé. 'onedrive' fonctionne quand un seul compte OneDrive est présent.",
       "with_history_help": "Met aussi l'archive complète, avec les versions précédentes des notes, dans un dossier synchronisé. --without-history l'annule.",
       "acknowledge_help": "Confirme que les archives d'un dossier synchronisé ne sont pas chiffrées.",
@@ -905,7 +907,7 @@
         "empty_folder": "contenait des fichiers lors d'un passage précédent et n'en contient plus (vérifiez que son volume est monté ; si les fichiers ont disparu, une archive antérieure les a encore, et 'datacron backup list' montre les archives ; si c'est voulu, voyez la documentation de la sauvegarde)"
       },
       "include_docs_help": "Prend aussi tous les autres fichiers du vault, sans le demander. --without-docs les laisse de côté, sans le demander.",
-      "synced_help": "La destination est envoyée en ligne par un client de synchronisation : les versions précédentes des notes restent sur cet ordinateur sauf avec --with-history, et vous le confirmez. --not-synced annule ; un dossier OneDrive est toujours synchronisé.",
+      "synced_help": "La destination est envoyée en ligne par un client de synchronisation : les versions précédentes des notes restent sur cet ordinateur sauf avec --with-history, et vous le confirmez. --not-synced annule, aussi pour un dossier qui porte seulement le nom d'un espace en ligne ; un dossier OneDrive est toujours synchronisé.",
       "treated_as_ordinary": "{path} est traité comme un dossier ordinaire. Si un client de synchronisation l'envoie, relancez configure avec --synced.",
       "next_step_invisible": "Aucun client n'a été configuré. Un nom de dossier contient un caractère invisible : aucune commande n'est affichée. Renommez ce dossier, puis lancez datacron setup.",
       "export_busy": "Une sauvegarde ou un autre export de ce vault est en cours. Rien n'a été fait ; relancez quand il est terminé.",
@@ -1347,6 +1349,7 @@
       "backup_documents_left_out_choose": "Des fichiers du vault ne sont pas dans l'archive : la façon de les prendre est indiquée ci-dessus."
     },
     "vaults": {
+      "words_left": "L'index est à jour, mais un autre programme l'utilisait : des mots retirés de vos notes peuvent encore être dans son fichier. Fermez vos assistants IA, puis mettez de nouveau l'index à jour.",
       "headline": "Dossiers des vaults et index de recherche",
       "docs_vault_label": "Vault de documentation (vos notes)",
       "memory_vault_label": "Vault mémoire (facultatif : laissez vide pour garder la mémoire avec vos notes)",
@@ -2902,6 +2905,8 @@
       "destination_lost": "La destination a disparu pendant la sauvegarde : {path}. La nouvelle archive n'y est peut-être pas ; aucune ancienne n'a été supprimée. Reconnectez-la.",
       "destination_unmarked": "{path} n'est pas le dossier préparé par 'backup configure' (son fichier témoin manque ou diffère). Le bon disque est-il monté ? Pour utiliser ce dossier, relancez configure.",
       "target_in_vault": "{path} est à l'intérieur d'un vault en service ({vault}). Choisissez un dossier hors de tout vault.",
+      "target_online": "Rien n'a été restauré. {online} ressemble à un dossier envoyé sur internet, et vos notes pourraient y être lues. Relancez l'import avec un dossier neuf qui reste sur cet ordinateur.\nPour utiliser quand même ce dossier, voir : datacron import --help",
+      "target_unknown_drive": "Rien n'a été restauré. {drive} n'est pas un disque que Datacron reconnaît : il est peut-être envoyé sur internet, et vos notes pourraient y être lues. Relancez l'import avec un dossier neuf sur un disque de cet ordinateur.\nPour utiliser quand même ce dossier, voir : datacron import --help",
       "client_setup": "Les fichiers sont restaurés, mais {client} n'a pas pu être configuré : {detail}. Lancez 'datacron setup'.",
       "configuration": "La configuration ou la politique d'entreprise est inutilisable : {detail}. Lancez 'datacron doctor'.",
       "home_unresolved": "La configuration ou la politique d'entreprise est inutilisable : {variable} commence par '~' et ce dossier personnel est introuvable : {value}.",
@@ -2922,6 +2927,7 @@
       "corrupt_history": "Une version précédente endommagée a été laissée de côté : {name}. Lancez 'datacron scrub'.",
       "pending_operation": "Une écriture est en attente ou bloquée. L'archive la contient telle quelle et ne remplace jamais une archive complète ; les {count} plus récentes de ce genre sont conservées, et davantage à la destination tant qu'aucune archive complète plus récente n'existe. Lancez 'datacron ops inspect'.",
       "export_synced": "{path} est un dossier synchronisé : cette archive n'est pas chiffrée et contient les versions précédentes des notes.",
+      "looks_online": "D'après son nom, {path} est envoyé sur internet, et les sauvegardes ne sont pas chiffrées. Si c'est le cas, relancez configure avec --synced. S'il reste sur cet ordinateur, relancez avec --not-synced.",
       "not_ours": "Laissé en place car ce n'est plus le fichier écrit : {path}",
       "rotation_failed": "Une ancienne archive n'a pas pu être supprimée : {path} ({detail})",
       "upload_unconfirmed": "Écrit dans le dossier synchronisé {path} ; envoi non confirmé.",
