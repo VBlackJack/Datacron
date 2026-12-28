@@ -495,8 +495,8 @@ def test_the_declaration_never_applies_to_onedrive(
     assert _card(panel)["destination"]["synced"] is True
     listed = asyncio.run(destination.list_backup_destinations(profile_path=panel))
     assert listed["current"]["synced"] is True
-    # The runner takes OneDrive for synced whatever is stored: nothing is left to accept.
-    assert _card(panel)["unaccepted"] is False
+    # The runner takes OneDrive for synced whatever is stored, and refuses until the yes.
+    assert _card(panel)["unaccepted"] is True
 
 
 # Where the system itself syncs

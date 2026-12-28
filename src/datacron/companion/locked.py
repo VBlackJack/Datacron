@@ -518,7 +518,13 @@ def current_job(locale: str, folder_now: Callable[[], Path | None]) -> dict[str,
 
 
 def _last(memory_base: Path | None) -> LastCopy | None:
-    return None if memory_base is None else last_copy(memory_base)
+    if memory_base is None:
+        return None
+    try:
+        return last_copy(memory_base)
+    except OSError:
+        # The memory is found by its resolved folder, which a locked disk cannot give.
+        return None
 
 
 def _base(context: emergency._Context) -> Path | None:

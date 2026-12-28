@@ -161,7 +161,8 @@ def _resolve_runbook_prefix(
             )
             cleaned = folder.strip("/")
             return (f"{cleaned}/" if cleaned else ""), None
-        except RunbookScopeError as exc:
+        # A runbook vault of a locked disk is one more folder that cannot be used.
+        except (RunbookScopeError, OSError) as exc:
             _LOGGER.warning("Runbook scope error while collecting vault stats: %s", exc)
             return f"{RUNBOOKS_SUBFOLDER_NAME}/", str(exc)
     return f"{RUNBOOKS_SUBFOLDER_NAME}/", None

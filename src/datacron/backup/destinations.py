@@ -41,6 +41,7 @@ from uuid import uuid4
 from datacron.backup import BackupError, printable
 from datacron.backup.drive_names import KNOWN_DRIVE_FOLDERS
 from datacron.backup.layout import ensure_allowed_path
+from datacron.core.logger import get_logger
 from datacron.core.markdown_headings import split_markdown_lines
 from datacron.core.paths import is_within, strip_extended_length_prefix
 from datacron.i18n import t
@@ -54,6 +55,7 @@ __all__ = [
     "KIND_REMOVABLE",
     "KNOWN_DRIVE_FOLDERS",
     "MARKER_NAME",
+    "ONEDRIVE_KINDS",
     "ONEDRIVE_SHORTCUT",
     "DiskInReach",
     "FolderLook",
@@ -76,6 +78,7 @@ __all__ = [
     "is_synced",
     "is_synced_by_system",
     "is_synced_for_panel",
+    "leads_to_onedrive",
     "limits_file_size",
     "mark_destination",
     "marker_of",
@@ -83,7 +86,9 @@ __all__ = [
     "on_disk_volume",
     "on_other_disk",
     "onedrive_accounts",
+    "onedrive_roots",
     "panel_suggestions",
+    "reaches_onedrive",
     "removable_drives",
     "require_marked",
     "resolve_destination",
@@ -102,6 +107,8 @@ KIND_PERSONAL: Final[str] = "onedrive_personal"
 KIND_ONEDRIVE: Final[str] = "onedrive"
 KIND_DRIVE: Final[str] = "drive"
 KIND_REMOVABLE: Final[str] = "removable"
+# A folder proposed with one of these is uploaded, whatever its path says.
+ONEDRIVE_KINDS: Final[frozenset[str]] = frozenset({KIND_COMPANY, KIND_PERSONAL, KIND_ONEDRIVE})
 
 _ENV_COMPANY: Final[str] = "OneDriveCommercial"
 _ENV_PERSONAL: Final[str] = "OneDriveConsumer"
@@ -148,6 +155,9 @@ _MOUNT_ROOTS: tuple[Path, ...] = tuple(map(Path, ("/Volumes", "/media", "/run/me
 _SYSTEM_ROOT: Path = Path("/")
 # How long a look is waited for when a person pressed a button.
 ASKED_LOOK_SECONDS: Final[float] = 20.0
+# How long all the OneDrive variables together are waited for when links are followed.
+_ONEDRIVE_RESOLVE_SECONDS: Final[float] = 5.0
+_LOGGER: Final = get_logger(__name__)
 # The looks still running or last made, one per subject: a disk or a share that never
 # answers holds one thread, however often it is asked about.
 _LOOKS: dict[tuple[str, ...], tuple[threading.Thread, list[Any]]] = {}
@@ -285,7 +295,81 @@ def onedrive_accounts(environ: Mapping[str, str] | None = None) -> list[Suggesti
             continue
         seen.add(_spelled(raw))
         found.append(Suggestion(kind, Path(raw).resolve()))
-    return found
+    return _once_each(found)
+
+
+def _real_folder(raw: str) -> tuple[Path, ...]:
+    """Return where ``raw`` leads; empty when it cannot be told."""
+    try:
+        return (strip_extended_length_prefix(Path(raw).resolve()),)
+    except (OSError, RuntimeError, ValueError):
+        return ()
+
+
+def onedrive_roots(environ: Mapping[str, str] | None = None) -> list[Path]:
+    """Return each OneDrive folder as its variable writes it and where that leads.
+
+    A variable that is relative or names a share is left out. Following the links reads
+    the disk: all are asked together and waited for under one deadline, and nothing is
+    kept, since a link can change.
+    """
+    values = os.environ if environ is None else environ
+    named: dict[str, str] = {}
+    for variable, _kind in _ONEDRIVE_VARIABLES:
+        raw = values.get(variable, "").strip()
+        if raw and not is_network_path(raw) and Path(raw).is_absolute():
+            named.setdefault(raw, variable)
+    looks = [
+        (raw, variable, begin_look(("onedrive_root", raw), partial(_real_folder, raw)))
+        for raw, variable in named.items()
+    ]
+    deadline = time.monotonic() + _ONEDRIVE_RESOLVE_SECONDS
+    found: dict[PurePath, Path] = {}
+    for raw, variable, look in looks:
+        real = look(max(0.0, deadline - time.monotonic()))
+        if real is None:
+            _LOGGER.warning("The folder that %s names did not answer in time", variable)
+        for folder in (Path(raw), *(real or ())):
+            found.setdefault(_spelled(folder), folder)
+    return list(found.values())
+
+
+def reaches_onedrive(path: Path, environ: Mapping[str, str] | None = None) -> bool:
+    """Whether OneDrive holds ``path``, also when its variable names a link to the folder.
+
+    ``path`` is judged as given, and a share by its spelling. No answer from
+    the disk of OneDrive means that it is not known, never that the folder is synced: a
+    silent disk must not stop the backups made elsewhere.
+    """
+    if is_synced(path, environ):
+        return True
+    if is_network_path(path):
+        return False
+    spelled = _spelled(path)
+    return any(spelled.is_relative_to(_spelled(root)) for root in onedrive_roots(environ))
+
+
+def leads_to_onedrive(path: Path, environ: Mapping[str, str] | None = None) -> bool:
+    """``reaches_onedrive``, also for where ``path`` leads today.
+
+    A folder stored when it was chosen may since have been moved behind a link. No
+    answer from its disk means that it is not known.
+    """
+    if reaches_onedrive(path, environ):
+        return True
+    if is_network_path(path):
+        return False
+    real = _real_folder(str(path))
+    return any(reaches_onedrive(folder, environ) for folder in real)
+
+
+def typed_folder(path: Path) -> Path:
+    """Return ``path`` as written, made absolute and without "..", links not followed.
+
+    The names it goes through tell what a resolved path no longer does; one that ".."
+    leaves again is not among them.
+    """
+    return Path(os.path.normpath(path.expanduser().absolute()))
 
 
 def is_synced(path: Path, environ: Mapping[str, str] | None = None) -> bool:
@@ -1026,7 +1110,7 @@ def _on_removable_disk(folder: Path) -> bool:
 
 def sent_online(folder: Path) -> Literal["yes", "maybe", "no"]:
     """Say whether what is put in ``folder`` is uploaded."""
-    if is_synced_for_panel(folder):
+    if is_synced_for_panel(folder) or reaches_onedrive(folder):
         return "yes"
     return "no" if _on_removable_disk(folder) else "maybe"
 
@@ -1064,16 +1148,12 @@ def _named_root(folder: Path, also: frozenset[str]) -> Path | None:
     spelled = _spelled(folder)
     for variable, _kind in _ONEDRIVE_VARIABLES:
         raw = os.environ.get(variable, "").strip()
-        if not raw:
-            continue
-        if spelled.is_relative_to(_spelled(raw)):
+        if raw and spelled.is_relative_to(_spelled(raw)):
             return Path(raw)
-        try:  # the variable may name a link to the folder
-            real = strip_extended_length_prefix(Path(raw).resolve())
-        except (OSError, RuntimeError, ValueError):
-            continue
-        if spelled.is_relative_to(_spelled(real)):
-            return real
+    if not is_network_path(folder):  # the variable may name a link to the folder
+        for root in onedrive_roots():
+            if spelled.is_relative_to(_spelled(root)):
+                return root
     parts = [part.casefold() for part in folder.parts]
     for index, part in enumerate(parts):
         if (

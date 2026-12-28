@@ -46,6 +46,7 @@ from datacron.config_contract import (
 )
 from datacron.core.config import (
     DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
+    RUNBOOKS_SUBFOLDER_NAME,
     SIDECAR_DIR_NAME,
     VAULT_CONFIG_FILENAME,
     RootTopologyError,
@@ -62,7 +63,6 @@ from datacron.core.operation_log import OperationJournal, OperationLogError
 from datacron.core.paths import (
     effective_extra_read_vaults,
     effective_memory_root,
-    is_within,
     sidecar_dir,
     sidecar_index_db,
     sidecar_vault_config,
@@ -70,7 +70,9 @@ from datacron.core.paths import (
 from datacron.core.policy import (
     SystemPolicyError,
     default_system_policy_path,
+    is_surely_within,
     load_system_policy,
+    resolve_or_keep_spelling,
     resolve_system_policy_path,
 )
 from datacron.core.runbook_scope import (
@@ -550,7 +552,7 @@ class _ClientPair:
 
     def effective_runbook_vault(self, vault_root: Path) -> Path:
         """Return the vault the runbook domains are validated against."""
-        return self.runbook_vault or default_runbook_vault(vault_root, self.memory_root)
+        return self.runbook_vault or _default_runbook_folder(vault_root, self.memory_root)
 
 
 @dataclass(frozen=True, slots=True)
@@ -569,7 +571,41 @@ class _ClientPaths:
 
 
 def _resolved_or_none(path: Path | None) -> Path | None:
-    return path.expanduser().resolve() if path is not None else None
+    # Only compared: an unreadable folder of one entry must not stop the diagnosis.
+    return resolve_or_keep_spelling(path.expanduser()) if path is not None else None
+
+
+def _is_answering_folder(path: Path) -> bool:
+    """``is_dir``, with a disk that cannot answer counted as no folder."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def _default_runbook_folder(vault_root: Path, memory_root: Path | None) -> Path:
+    """``default_runbook_vault``, spelled as given when a disk cannot answer."""
+    try:
+        return default_runbook_vault(vault_root, memory_root)
+    except OSError:
+        base = resolve_or_keep_spelling((memory_root or vault_root).expanduser())
+        return base / RUNBOOKS_SUBFOLDER_NAME
+
+
+def _served_mounts(resolved_vault: Path, settings: Settings) -> tuple[dict[str, Path], Settings]:
+    """Return the mounts of the served vault and the settings its notes can be read with.
+
+    A mount of a locked disk keeps its spelling, so that the health scan fails on it, and
+    is left out of the settings, so that the vault itself is still diagnosed.
+    """
+    try:
+        return effective_extra_read_vaults(resolved_vault, settings=settings), settings
+    except OSError:
+        spelled = {
+            prefix: resolve_or_keep_spelling(root.expanduser())
+            for prefix, root in settings.extra_read_vaults.items()
+        }
+        return spelled, settings.model_copy(update={"extra_read_vaults": {}})
 
 
 def _policy_keeps_runbook_vault(runbook_vault: Path | None, policy: Any) -> Path | None:
@@ -580,7 +616,8 @@ def _policy_keeps_runbook_vault(runbook_vault: Path | None, policy: Any) -> Path
         return None
     roots = policy.allowed_write_roots
     if roots and not any(
-        is_within(runbook_vault, root) or is_within(root, runbook_vault) for root in roots
+        is_surely_within(runbook_vault, root) or is_surely_within(root, runbook_vault)
+        for root in roots
     ):
         return None
     return runbook_vault
@@ -598,10 +635,7 @@ def _shell_memory_root(
     """
     if memory_root is not None:
         return memory_root.expanduser().resolve()
-    if (
-        settings.memory_root is not None
-        and settings.memory_root.expanduser().resolve() == resolved_vault
-    ):
+    if _resolved_or_none(settings.memory_root) == resolved_vault:
         return resolved_vault
     return None
 
@@ -762,8 +796,8 @@ def _doctor_memory_borrow(
     environment variable). Entries naming no root, or the vault itself, count as
     naming none.
     """
-    foreign_vault = settings.vault_root is not None and (
-        settings.vault_root.expanduser().resolve() != resolved_vault
+    foreign_vault = (
+        settings.vault_root is not None and _resolved_or_none(settings.vault_root) != resolved_vault
     )
     if (
         not entries
@@ -787,7 +821,7 @@ def _doctor_memory_borrow(
     if len(named) > 1:
         return replace(base, conflict="disagree")
     root = named[0]
-    if None in groups or not root.is_dir():
+    if None in groups or not _is_answering_folder(root):
         return replace(base, conflict="missing")
     refusal = _memory_refusal(resolved_vault, root, extra_vaults)
     if refusal is not None:
@@ -822,7 +856,7 @@ def _borrow_settings(settings: Settings, borrow: _MemoryBorrow) -> Settings:
 def _describe_entry_root(root: Path | None, *, locale: str) -> str:
     if root is None:
         return t("doctor_check.memory_root_entry_none", locale=locale)
-    if not root.is_dir():
+    if not _is_answering_folder(root):
         return t("doctor_check.memory_root_entry_not_folder", locale=locale, memory_root=root)
     return str(root)
 
@@ -905,7 +939,7 @@ def _passes_scope(validate: Callable[[], object]) -> bool:
     """Return whether a runbook scope validation succeeds."""
     try:
         validate()
-    except RunbookScopeError:
+    except (RunbookScopeError, OSError):
         return False
     return True
 
@@ -939,7 +973,8 @@ def _runbook_boundary(
                 memory_root=memory_root,
                 extra_read_vaults=extra_vaults,
             )
-        except RunbookScopeError as exc:
+        # An unreadable disk fails the check, in the words the system gives.
+        except (RunbookScopeError, OSError) as exc:
             if (
                 pair is not None
                 and pair.extra_read_vaults is not None
@@ -977,7 +1012,7 @@ def _runbook_boundary(
     if runbooks is not None and runbooks.domains is not None:
         # Without DATACRON_RUNBOOK_VAULT the server uses _runbooks beside _memory, so the
         # domains are validated against that vault. The locked policy is not applied here.
-        domain_vault = runbook_vault or default_runbook_vault(vault_root, memory_root)
+        domain_vault = runbook_vault or _default_runbook_folder(vault_root, memory_root)
         try:
             resolve_runbook_domains(
                 vault_root,
@@ -986,7 +1021,7 @@ def _runbook_boundary(
                 memory_root=memory_root,
                 extra_read_vaults=extra_vaults,
             )
-        except RunbookScopeError as exc:
+        except (RunbookScopeError, OSError) as exc:
             is_default_vault = runbook_vault is None
             if (
                 pair is not None
@@ -1135,11 +1170,12 @@ def _check_write_boundary(
             summary=t("doctor_check.write_readonly_summary", locale=locale),
             details={"read_only": True, "write_paths": []},
         )
-    resolved_writes = [item.expanduser().resolve() for item in settings.write_paths]
+    resolved_writes = [resolve_or_keep_spelling(item.expanduser()) for item in settings.write_paths]
     confined = [
         str(path)
         for path in resolved_writes
-        if is_within(path, vault_root) or (memory_root is not None and is_within(path, memory_root))
+        if is_surely_within(path, vault_root)
+        or (memory_root is not None and is_surely_within(path, memory_root))
     ]
     fetched = None if isinstance(client_entries, _Unfetched) else client_entries
     client_paths = _resolve_client_paths(fetched, settings, vault_root, memory_root, extra_vaults)
@@ -1262,12 +1298,15 @@ def _client_write_boundary(
         entry_memory = (memory_roots or {}).get((entry.client_id, entry.scope), memory_root)
         entry_paths = [
             str(resolved)
-            for resolved in (path.expanduser().resolve() for path in entry.write_paths)
-            if (
-                is_within(resolved, vault_root)
-                or (entry_memory is not None and is_within(resolved, entry_memory))
+            for resolved in (
+                resolve_or_keep_spelling(path.expanduser()) for path in entry.write_paths
             )
-            and (not ceiling or any(is_within(resolved, root) for root in ceiling))
+            # The ceiling comes first: a folder it cannot judge is compared no further.
+            if (not ceiling or any(is_surely_within(resolved, root) for root in ceiling))
+            and (
+                is_surely_within(resolved, vault_root)
+                or (entry_memory is not None and is_surely_within(resolved, entry_memory))
+            )
         ]
         if entry_paths:
             writable.append(entry)
@@ -1733,7 +1772,7 @@ async def run_doctor_async(
     resolved_vault = vault_root.expanduser().resolve()
     active = settings or get_settings()
     memory_root = effective_memory_root(resolved_vault, settings=active)
-    extra_vaults = effective_extra_read_vaults(resolved_vault, settings=active)
+    extra_vaults, readable = _served_mounts(resolved_vault, active)
 
     entries = (
         client_entries
@@ -1741,7 +1780,7 @@ async def run_doctor_async(
         else await _load_client_entries(resolved_vault, clients)
     )
     borrow = _doctor_memory_borrow(entries, active, resolved_vault, memory_root, extra_vaults)
-    check_settings = _borrow_settings(active, borrow)
+    check_settings = _borrow_settings(readable, borrow)
     check_memory = borrow.memory_root or memory_root
     memory_check = _memory_root_check(borrow, locale=active_locale)
     client_config_check = _client_config_check(entries, locale=active_locale)
@@ -2033,14 +2072,13 @@ def _add_runtime_bundle_replacements(
                 replacements_list, allowed_root, pseudonymizer.path(str(allowed_root))
             )
     for maybe_linked in (vault_root, memory_root, *active.write_paths):
-        if maybe_linked is not None and maybe_linked.is_symlink():
-            try:
-                link_target = maybe_linked.resolve()
-            except OSError:
+        try:
+            if maybe_linked is None or not maybe_linked.is_symlink():
                 continue
-            _add_path_replacement(
-                replacements_list, link_target, pseudonymizer.path(str(link_target))
-            )
+            link_target = maybe_linked.resolve()
+        except OSError:
+            continue
+        _add_path_replacement(replacements_list, link_target, pseudonymizer.path(str(link_target)))
 
 
 def _without_backup_paths(report: DoctorReport, *, locale: str | None) -> DoctorReport:
@@ -2115,13 +2153,13 @@ async def build_support_bundle_async(
     resolved_vault = vault_root.expanduser().resolve()
     active = settings or get_settings()
     memory_root = effective_memory_root(resolved_vault, settings=active)
-    extra_vaults = effective_extra_read_vaults(resolved_vault, settings=active)
+    extra_vaults, readable = _served_mounts(resolved_vault, active)
 
     client_entries = await _load_client_entries(resolved_vault, clients)
     borrow = _doctor_memory_borrow(
         client_entries, active, resolved_vault, memory_root, extra_vaults
     )
-    check_settings = _borrow_settings(active, borrow)
+    check_settings = _borrow_settings(readable, borrow)
 
     prefetched_entries: Mapping[str, tuple[Path, int]] | None = None
     if resolved_vault.is_dir():

@@ -50,7 +50,11 @@ from datacron.core.config import (
 from datacron.core.durability import atomic_durable_write
 from datacron.core.logger import get_logger
 from datacron.core.paths import assert_unlinked_host_path, sidecar_vault_config
-from datacron.core.policy import SystemPolicyError
+from datacron.core.policy import (
+    SystemPolicyError,
+    env_names_an_unreadable_folder,
+    resolve_or_keep_spelling,
+)
 from datacron.i18n import DEFAULT_LOCALE
 from datacron.installer_state import same_folder
 from datacron.installers.mcp_clients import (
@@ -94,6 +98,7 @@ _MEMORY_IS_DESTINATION: Final[str] = "migrate-memory"
 # `mcp serve` and `mcp install`, the two commands with --vault and no memory option.
 _SERVE: Final[str] = "serve"
 _DESKTOP_INSTALL: Final[str] = "install"
+_ENV_WRITE_PATHS: Final[str] = "DATACRON_WRITE_PATHS"
 _DESKTOP_SETUP: Final[tuple[str, ...]] = (
     "datacron", "setup", "--client", "claude-desktop", "--scope", "user",
 )  # fmt: skip
@@ -357,7 +362,11 @@ def resolve_vault_root(
 
 
 def _is_within_any(path: Path, roots: list[Path]) -> bool:
-    resolved = path.expanduser().resolve()
+    """Whether ``path`` is under a root; one whose disk cannot answer is not."""
+    try:
+        resolved = path.expanduser().resolve()
+    except OSError:
+        return False
     return any(resolved == root or resolved.is_relative_to(root) for root in roots)
 
 
@@ -389,7 +398,7 @@ def _warn_env_mounts_ignored(mounts: Mapping[str, Path], vault: Path) -> None:
 
 def _check_unbound_env_memory(vault: Path, memory_root: Path) -> None:
     """Refuse a self-contained vault, or warn, when the environment memory root is unbound."""
-    env_memory = memory_root.expanduser().resolve()
+    env_memory = resolve_or_keep_spelling(memory_root.expanduser())
     if env_memory == vault:
         return
     if (vault / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file():
@@ -432,7 +441,9 @@ def settings_for_cli_vault(
     """
     resolved_vault = vault_root.expanduser().resolve()
     env_vault = (
-        settings.vault_root.expanduser().resolve() if settings.vault_root is not None else None
+        resolve_or_keep_spelling(settings.vault_root.expanduser())
+        if settings.vault_root is not None
+        else None
     )
     foreign_vault = env_vault is not None and env_vault != resolved_vault
     resolved_memory: Path | None
@@ -461,7 +472,12 @@ def settings_for_cli_vault(
     write_paths = list(settings.write_paths)
     if foreign_vault:
         write_paths = [path for path in write_paths if _is_within_any(path, roots)]
-    if not write_paths and default_empty_write_paths:
+    # A list emptied by a locked disk is not one nobody filled: it stays empty.
+    if (
+        not write_paths
+        and default_empty_write_paths
+        and not env_names_an_unreadable_folder(_ENV_WRITE_PATHS)
+    ):
         updates["write_paths"] = list(roots)
     elif write_paths != list(settings.write_paths):
         updates["write_paths"] = write_paths
@@ -488,14 +504,16 @@ def fallback_policy_error_settings(
 ) -> Settings:
     """Build baseline Settings without policy enforcement for ``doctor`` diagnostics."""
     resolved_vault = vault_root.expanduser().resolve()
-    resolved_mem = memory_root.expanduser().resolve() if memory_root is not None else None
+    resolved_mem = (
+        resolve_or_keep_spelling(memory_root.expanduser()) if memory_root is not None else None
+    )
     roots = [resolved_vault]
     if resolved_mem is not None and resolved_mem != resolved_vault:
         roots.append(resolved_mem)
     raw_write_paths = os.environ.get("DATACRON_WRITE_PATHS", "").strip()
     parsed_writes = (
         [
-            Path(part.strip()).expanduser().resolve()
+            resolve_or_keep_spelling(Path(part.strip()).expanduser())
             for part in raw_write_paths.split(os.pathsep)
             if part.strip()
         ]
@@ -539,7 +557,9 @@ def bind_cli_vault(
         if not (allow_policy_error and is_system_policy_error(exc)):
             fail(str(exc), exit_code=error_exit_code)
         raw_env_vault = os.environ.get("DATACRON_VAULT_ROOT", "").strip()
-        env_vault = Path(raw_env_vault).expanduser().resolve() if raw_env_vault else None
+        env_vault = (
+            resolve_or_keep_spelling(Path(raw_env_vault).expanduser()) if raw_env_vault else None
+        )
         if vault is not None:
             vault_root = vault.expanduser().resolve()
         elif env_vault is not None:

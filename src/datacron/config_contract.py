@@ -36,18 +36,21 @@ from datacron.core.config import (
     get_settings,
     validate_extra_vault_prefix,
 )
-from datacron.core.durability import VAULT_CONFIG_LOCK_KEY, atomic_durable_write
+from datacron.core.durability import (
+    VAULT_CONFIG_LOCK_KEY,
+    atomic_durable_write,
+    make_private,
+)
 from datacron.core.error_text import describe_config_error
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path
 from datacron.core.logger import get_logger
 from datacron.core.paths import (
     is_link_stat,
-    is_within,
     resolve_sidecar_root,
     sidecar_vault_config,
 )
-from datacron.core.policy import SystemPolicyError, load_system_policy
+from datacron.core.policy import SystemPolicyError, is_surely_within, load_system_policy
 from datacron.core.scope import LinkedPathError, assert_path_chain_without_links
 from datacron.core.vault import has_pending_batch_receipt
 from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
@@ -742,7 +745,9 @@ def write_vault_config_cas(
         not dry_run
         and active_policy is not None
         and active_policy.allowed_write_roots
-        and not any(is_within(raw_cfg_path, root) for root in active_policy.allowed_write_roots)
+        and not any(
+            is_surely_within(raw_cfg_path, root) for root in active_policy.allowed_write_roots
+        )
     ):
         raise SystemPolicyError(t("config_contract.outside_allowed_write_roots"))
     _verify_config_path_without_links(resolved_root, raw_cfg_path, active_settings)
@@ -975,6 +980,9 @@ def write_companion_profile_cas(
             rendered = json.dumps(asdict(profile), indent=2, sort_keys=True) + "\n"
             raw_bytes = rendered.encode("utf-8")
             atomic_durable_write(target, raw_bytes)
+            # Only a new file: one the person already has keeps the rights it was given.
+            if not current.present:
+                make_private(target)
     except VaultLockBusyError as exc:
         raise ConfigCasConflictError(str(exc)) from exc
     return CompanionProfileSnapshot(

@@ -24,12 +24,18 @@ merge through :func:`merge_server_env` so they cannot drift apart again.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Final
 
-from datacron.core.config import MEMORY_ROOT_SUBFOLDERS, RUNBOOKS_SUBFOLDER_NAME
+from datacron.core.config import (
+    MEMORY_ROOT_SUBFOLDERS,
+    RUNBOOKS_SUBFOLDER_NAME,
+    parse_extra_read_vaults_raw,
+)
+from datacron.core.policy import resolve_or_keep_spelling
 
 __all__ = [
     "ENV_DURABILITY",
@@ -55,6 +61,7 @@ ENV_READ_ONLY: Final[str] = "DATACRON_READ_ONLY"
 ENV_DURABILITY: Final[str] = "DATACRON_DURABILITY"
 ENV_RUNBOOK_VAULT: Final[str] = "DATACRON_RUNBOOK_VAULT"
 ENV_TOOL_PROFILE: Final[str] = "DATACRON_TOOL_PROFILE"
+_ENV_EXTRA_READ_VAULTS: Final[str] = "DATACRON_EXTRA_READ_VAULTS"
 
 # Allowlists that only make sense inside the vault(s) they were written for.
 _VAULT_BOUND_PATH_KEYS: Final[tuple[str, ...]] = (ENV_WRITE_PATHS, ENV_READ_PATHS)
@@ -73,7 +80,7 @@ def env_flag_enabled(value: object) -> bool:
 
 
 def _normalized(path_text: str) -> Path:
-    resolved = Path(path_text).expanduser().resolve(strict=False)
+    resolved = resolve_or_keep_spelling(Path(path_text).expanduser())
     return Path(os.path.normcase(str(resolved)))
 
 
@@ -103,10 +110,10 @@ def _relocate_memory_subpath(
     candidate = Path(text).expanduser()
     if not candidate.is_absolute():
         return text
-    resolved = candidate.resolve(strict=False)
+    resolved = resolve_or_keep_spelling(candidate)
     resolved_key = _normalized(str(resolved))
-    old_root = Path(old_base).expanduser().resolve(strict=False)
-    new_root = Path(new_base).expanduser().resolve(strict=False)
+    old_root = resolve_or_keep_spelling(Path(old_base).expanduser())
+    new_root = resolve_or_keep_spelling(Path(new_base).expanduser())
     for subfolder in subfolders:
         old_sub = old_root / subfolder
         old_sub_key = _normalized(str(old_sub))
@@ -220,6 +227,30 @@ def _filter_vault_bound_paths(
             del merged[key]
 
 
+def _drop_unreadable_mounts(merged: dict[str, object]) -> None:
+    """Drop the preserved mounts whose disk cannot answer: the server would not start."""
+    raw = merged.get(_ENV_EXTRA_READ_VAULTS)
+    if not isinstance(raw, str) or not raw.strip():
+        return
+    try:
+        mounts = parse_extra_read_vaults_raw(raw)
+    except (ValueError, TypeError):
+        return
+    kept: dict[object, object] = {}
+    for prefix, target in mounts.items():
+        try:
+            Path(str(target).strip()).expanduser().resolve()
+        except OSError:
+            continue
+        kept[prefix] = target
+    if len(kept) == len(mounts):
+        return
+    if kept:
+        merged[_ENV_EXTRA_READ_VAULTS] = json.dumps(kept)
+    else:
+        del merged[_ENV_EXTRA_READ_VAULTS]
+
+
 def merge_server_env(
     existing: Mapping[str, object],
     supplied: Mapping[str, str],
@@ -244,7 +275,7 @@ def merge_server_env(
     When only the memory root changes on the same vault, memory-root subfolders
     (``_memory`` and ``_runbooks``) in preserved write/runbook paths are
     relocated before filtering. A change of vault root also drops a memory root
-    this run did not supply.
+    this run did not supply, and each preserved mount whose disk cannot answer.
     """
     removed_keys = frozenset(removed)
     merged: dict[str, object] = {
@@ -291,6 +322,8 @@ def merge_server_env(
         ):
             active_roots.append(old_memory_root)
         _filter_vault_bound_paths(merged, supplied, active_roots)
+    if vault_changed and _ENV_EXTRA_READ_VAULTS not in supplied:
+        _drop_unreadable_mounts(merged)
     merged.update(supplied)
     _apply_default_env(merged, default_env, removed_keys)
     if not vault_changed:

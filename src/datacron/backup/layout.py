@@ -42,7 +42,11 @@ from datacron.core.config import (
 )
 from datacron.core.logger import get_logger
 from datacron.core.paths import is_link_stat, is_within, openable_path
-from datacron.core.policy import load_system_policy
+from datacron.core.policy import (
+    is_surely_within,
+    load_system_policy,
+    resolve_or_keep_spelling,
+)
 from datacron.core.vault import SKIPPED_FOLDERS
 from datacron.installers.env_merge import (
     ENV_MEMORY_ROOT,
@@ -224,7 +228,7 @@ def ensure_allowed_path(path: Path) -> None:
     if policy.force_read_only:
         raise BackupError("backup.error.read_only")
     roots = policy.allowed_write_roots
-    if roots and not any(is_within(path, root) for root in roots):
+    if roots and not any(is_surely_within(path, root) for root in roots):
         raise BackupError(
             "backup.error.outside_allowed_roots",
             path=str(path),
@@ -307,6 +311,11 @@ def _resolved(path: Path | str) -> Path:
     return Path(path).expanduser().resolve()
 
 
+def _named(path: Path | str) -> Path:
+    """``_resolved`` for a folder only compared: a locked disk keeps its spelling."""
+    return resolve_or_keep_spelling(Path(path).expanduser())
+
+
 def _refuse_half_of_a_dual_vault(
     vault: Path,
     client_envs: list[Mapping[str, object]],
@@ -315,13 +324,13 @@ def _refuse_half_of_a_dual_vault(
     """Refuse a Single-Vault command when a client uses ``vault`` as one half of a pair."""
     for env in matching:
         declared = _text(env, ENV_MEMORY_ROOT)
-        if declared is not None and _resolved(declared) != vault:
-            raise BackupError("backup.error.memory_vault_missing", path=str(_resolved(declared)))
+        if declared is not None and _named(declared) != vault:
+            raise BackupError("backup.error.memory_vault_missing", path=str(_named(declared)))
     for env in client_envs:
         named_memory = _text(env, ENV_MEMORY_ROOT)
         docs = _text(env, ENV_VAULT_ROOT)
-        if named_memory and docs and _resolved(named_memory) == vault != _resolved(docs):
-            raise BackupError("backup.error.docs_vault_missing", path=str(_resolved(docs)))
+        if named_memory and docs and _named(named_memory) == vault != _named(docs):
+            raise BackupError("backup.error.docs_vault_missing", path=str(_named(docs)))
 
 
 def _declared(
@@ -338,6 +347,57 @@ def _declared(
         if named_runbooks is not None:
             runbooks.append(Path(named_runbooks))
     return folders, runbooks
+
+
+def _settings_runbook_vault(settings: Settings, vault: Path) -> Path | None:
+    """Return the runbook vault of the settings, unless it is another vault's and unreadable.
+
+    Settings bound to this vault keep what the environment names for the vault it was
+    written for: a locked disk there must not stop the backup of this one.
+    """
+    named = settings.runbook_vault
+    if named is None:
+        return None
+    environment = get_settings()
+    if (
+        environment.vault_root is None
+        or named != environment.runbook_vault
+        or _named(environment.vault_root) == vault
+    ):
+        return named
+    try:
+        _resolved(named)
+    except OSError:
+        return None
+    return named
+
+
+def _chosen_runbook_vault(
+    named: list[Path | None], stored: Path | None, vault: Path, base: Path
+) -> tuple[Path | None, list[Notice]]:
+    """Return the first runbook vault ``named``, else the one kept in the backup profile.
+
+    The stored one, when unreadable outside the saved vault and its memory, has nothing
+    the archive would take: the rule of ``_settings_runbook_vault`` then applies, and the
+    run says that it was set aside.
+    """
+    first = next((path for path in named if path is not None), None)
+    if first is not None:
+        return _resolved(first), []
+    if stored is None:
+        return None, []
+    try:
+        return _resolved(stored), []
+    except OSError:
+        folder = _named(stored)
+        served = get_settings().vault_root
+        if (
+            folder.is_relative_to(vault)
+            or folder.is_relative_to(base)
+            or (served is not None and _named(served) == vault)
+        ):
+            raise
+        return None, [Notice("backup.notice.write_folder_outside", {"path": str(folder)})]
 
 
 def discover_sources(
@@ -371,16 +431,28 @@ def discover_sources(
 
     defaults = default_write_paths(vault, memory)
     declared_folders, runbooks = _declared(settings, matching)
+    runbooks[0] = _settings_runbook_vault(settings, vault)
     # An explicit choice first, then what settings and clients say now, then what was stored.
-    ordered_runbooks = [runbook_vault, *runbooks, stored_runbook_vault]
-    chosen_runbooks = next((_resolved(path) for path in ordered_runbooks if path is not None), None)
+    chosen_runbooks, set_aside = _chosen_runbook_vault(
+        [runbook_vault, *runbooks], stored_runbook_vault, vault, base
+    )
+    notices.extend(set_aside)
 
     kept: dict[str, Path] = {}
     for folder in (*defaults, *declared_folders, *extra_write_folders):
-        resolved = _resolved(folder)
-        if is_within(resolved, vault) or is_within(resolved, base):
-            kept.setdefault(os.path.normcase(resolved), resolved)
-        elif openable_path(resolved).is_dir():
+        try:
+            resolved = _resolved(folder)
+            if is_within(resolved, vault) or is_within(resolved, base):
+                kept.setdefault(os.path.normcase(resolved), resolved)
+                continue
+            present = openable_path(resolved).is_dir()
+        except OSError:
+            resolved = _named(folder)
+            # One of this vault that cannot be read is never left out in silence.
+            if resolved.is_relative_to(vault) or resolved.is_relative_to(base):
+                raise
+            present = True
+        if present:
             notices.append(Notice("backup.notice.write_folder_outside", {"path": str(resolved)}))
     by_default = {os.path.normcase(_resolved(path)) for path in defaults}
     required = [path for name, path in sorted(kept.items()) if name not in by_default]

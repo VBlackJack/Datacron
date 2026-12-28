@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 from datacron.core.error_text import describe_config_error
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
-from datacron.core.link_guards import inspect_unlinked_host_path, is_link_stat
+from datacron.core.link_guards import inspect_unlinked_host_path, is_link_stat, is_within
 from datacron.core.regex_safety import validate_secret_redaction_patterns
 from datacron.i18n import DEFAULT_LOCALE, t
 
@@ -43,8 +43,11 @@ __all__ = [
     "EnterprisePolicy",
     "SystemPolicyError",
     "default_system_policy_path",
+    "env_names_an_unreadable_folder",
+    "is_surely_within",
     "load_system_policy",
     "merge_policies",
+    "resolve_or_keep_spelling",
     "resolve_system_policy_path",
 ]
 
@@ -60,6 +63,47 @@ _is_link_stat = is_link_stat
 
 class SystemPolicyError(ValueError):
     """Raised fail-closed when a system policy file is malformed, linked, or unreadable."""
+
+
+def resolve_or_keep_spelling(path: Path) -> Path:
+    """Resolve ``path``, or make it absolute as spelled when its disk cannot answer.
+
+    A locked or failing disk must not stop what only needs to name one of its folders.
+    ``path`` has its ``~`` expanded already.
+    """
+    try:
+        return path.resolve()
+    except OSError:
+        # Imported here: that module imports the settings, which import this one.
+        from datacron.core.paths import strip_extended_length_prefix  # noqa: PLC0415
+
+        return strip_extended_length_prefix(Path(os.path.abspath(path)))
+
+
+def is_surely_within(path: Path, root: Path) -> bool:
+    """``is_within``, with a pair that cannot be compared counted as not inside."""
+    try:
+        return is_within(path, root)
+    except OSError:
+        return False
+
+
+def env_names_an_unreadable_folder(variable: str) -> bool:
+    """Whether ``variable`` names a folder whose disk cannot answer.
+
+    The settings may have dropped such a folder under the policy, which must not be read
+    as nobody having named one.
+    """
+    # The settings read the variable whatever its case.
+    named = next((value for name, value in os.environ.items() if name.upper() == variable), "")
+    for part in named.split(os.pathsep):
+        if not part.strip():
+            continue
+        try:
+            Path(part).expanduser().resolve()
+        except OSError:
+            return True
+    return False
 
 
 def _windows_system_drive() -> str:
@@ -214,7 +258,8 @@ class EnterprisePolicy(BaseModel):
             # process loaded the policy, so the same file granted different roots.
             if not candidate.is_absolute():
                 raise ValueError(f"allowed_write_roots entries must be absolute paths: {text}")
-            resolved = candidate.resolve()
+            # An empty list means no limit: a root whose disk is locked stays listed.
+            resolved = resolve_or_keep_spelling(candidate)
             if resolved not in roots:
                 roots.append(resolved)
         return tuple(roots)

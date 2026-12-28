@@ -42,9 +42,11 @@ from datacron.backup.archive import (
 )
 from datacron.backup.destinations import (
     check_destination,
-    is_synced,
     is_synced_for_panel,
+    leads_to_onedrive,
+    reaches_onedrive,
     require_marked,
+    typed_folder,
 )
 from datacron.backup.layout import VaultSources, discover_sources, ensure_writable
 from datacron.backup.leftovers import temporary_folder
@@ -185,7 +187,12 @@ def export_archive(
         notices = list(snapshot.notices)
         if not include_history:
             notices.extend(_git_history_notices(manifest.files))
-        if include_history and is_synced_for_panel(target):
+        # A link can lead from the name of a drive to a folder with a plain one.
+        if include_history and (
+            is_synced_for_panel(target)
+            or is_synced_for_panel(typed_folder(output))
+            or reaches_onedrive(target)
+        ):
             notices.append(Notice("backup.notice.export_synced", {"path": str(target)}))
         return manifest, notices, snapshot.documents_left_out
 
@@ -419,6 +426,17 @@ def run_backup(
         return RunOutcome(STATUS_BUSY)
 
 
+def _keep_synced(key: str) -> None:
+    """Store that the folder is synced: the card of the panel reads no disk to know it."""
+
+    def keep(held: BackupProfile | None) -> BackupProfile:
+        current = _existing(held)
+        current.synced = True
+        return current
+
+    update_profile(key, keep)
+
+
 def _run_locked(
     key: str,
     profile: BackupProfile,
@@ -446,17 +464,22 @@ def _run_locked(
     )
     destination = Path(profile.destination)
     check_destination(destination, [sources.vault_root, sources.memory_base])
-    synced = profile.synced or is_synced(destination)
-    if synced and not profile.cleartext_acknowledged:
-        raise BackupError("backup.error.acknowledge_required", path=str(destination))
+    synced = profile.synced or leads_to_onedrive(destination)
+    if synced and not profile.synced:
+        _keep_synced(key)
+    # A synced folder that nobody accepted receives nothing, but the notes are still
+    # copied on this computer.
+    refused_yes = synced and not profile.cleartext_acknowledged
     # A synced folder accepted before backups took git histories receives nothing.
     unaccepted = synced and not profile.git_acknowledged
     light = synced and not profile.with_history
     local: Path | None = None
-    if light:
+    if light or refused_yes:
         local, refused = _local_folder(key, sources)
         notices.extend(refused)
     if local is None:
+        if refused_yes:
+            raise BackupError("backup.error.acknowledge_required", path=str(destination))
         if unaccepted and sources.takes_everything:
             raise BackupError("backup.error.scope_not_acknowledged")
         # Nothing to publish elsewhere: fail before the work of a snapshot.
@@ -477,6 +500,8 @@ def _run_locked(
             outcome.notices.extend(_rotate(key, local, KIND_LOCAL, {kept.name}, snapshot.lacking))
         try:
             taken = tuple(item.entry for item in snapshot.files.values())
+            if refused_yes:
+                raise BackupError("backup.error.acknowledge_required", path=str(destination))
             # What could not be read counts too: it may be all that names a repository.
             if unaccepted and (
                 sources.takes_everything or holds_git((*snapshot.files, *snapshot.problems))

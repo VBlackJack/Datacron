@@ -32,8 +32,8 @@ from datacron.core.bounded_io import read_at_most
 from datacron.core.config import Settings, enforce_system_policy, get_settings
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path
-from datacron.core.paths import is_within, sidecar_vault_config, strict_json_loads
-from datacron.core.policy import load_system_policy
+from datacron.core.paths import sidecar_vault_config, strict_json_loads
+from datacron.core.policy import is_surely_within, load_system_policy
 from datacron.core.query_expansion import normalize_term_map
 from datacron.i18n import DEFAULT_LOCALE, t
 
@@ -393,7 +393,9 @@ def import_glossary(
         _, active_policy = load_system_policy()
         if active_policy is not None and active_policy.allowed_write_roots:
             cfg_path = sidecar_vault_config(resolved_vault, settings=active)
-            if not any(is_within(cfg_path, root) for root in active_policy.allowed_write_roots):
+            if not any(
+                is_surely_within(cfg_path, root) for root in active_policy.allowed_write_roots
+            ):
                 raise GlossaryImportError(t("glossary.outside_allowed_write_roots", locale=locale))
     resolved_fmt, incoming = parse_glossary_file(source_path, fmt=fmt, locale=locale)
 

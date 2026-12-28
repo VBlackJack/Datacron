@@ -59,6 +59,7 @@ from datacron.backup.destinations import (
     BACKUPS_SUBFOLDER,
     KIND_DRIVE,
     KIND_REMOVABLE,
+    ONEDRIVE_KINDS,
     bounded_look,
     check_destination,
     counts_as_synced,
@@ -71,6 +72,7 @@ from datacron.backup.destinations import (
     off_system_disk,
     on_other_disk,
     panel_suggestions,
+    reaches_onedrive,
     resolve_destination,
     same_volume,
     volume_name,
@@ -227,6 +229,8 @@ class _Spot:
     copied: frozenset[str] = frozenset()
     # The archives without a mark that the folder they are recorded in does not hold.
     unheld: frozenset[str] = frozenset()
+    # OneDrive holds the folder, also when its variable names a link to it.
+    onedrive: bool = False
 
 
 def _first_missing(folder: Path) -> Path:
@@ -266,6 +270,7 @@ def _examine(text: str, roots: list[Path], names: tuple[str, ...], locale: str) 
         marker=marker_of(folder) if exists else None,
         same_disk=any(same_volume(folder, root) for root in roots),
         other_disk=on_other_disk(folder, roots),
+        onedrive=reaches_onedrive(folder),
         found={name: (folder / name).stat().st_size for name in names if (folder / name).is_file()}
         if exists
         else {},
@@ -465,12 +470,11 @@ def _gather(vault_root: Path, memory_root: Path | None, request: _Request, local
     answered = request.answered_for == folder
     uploads = request.uploads if answered else None
     known = held is not None and held.destination == folder and not _is_other_disk(held, spot)
-    declared_local = (
-        held is not None and known and held.declared_local and not is_synced_by_system(spot.folder)
-    )
+    by_system = spot.onedrive or is_synced_by_system(spot.folder)
+    declared_local = held is not None and known and held.declared_local and not by_system
     if declared_local and uploads is None:
         uploads = False  # the stored answer, shown with its question
-    recognised = counts_as_synced(spot.folder, declared_local=declared_local)
+    recognised = spot.onedrive or counts_as_synced(spot.folder, declared_local=declared_local)
     # A folder declared synced stays so until an answer given for it says otherwise.
     declared = held is not None and known and held.synced
     synced = recognised or (declared if uploads is None else uploads)
@@ -844,7 +848,7 @@ def _rows(
                 "kind": item.kind,
                 "path": path,
                 "label": _label_of(item.kind, item.path, locale),
-                "synced": is_synced_for_panel(item.path),
+                "synced": item.kind in ONEDRIVE_KINDS or is_synced_for_panel(item.path),
                 "current": path == current,
             }
         )

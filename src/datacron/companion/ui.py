@@ -4881,7 +4881,8 @@ function renderVaultCfg(vcfg) {
       errorList.appendChild(item);
     });
     errorsBox.hidden = false;
-    resetRow.hidden = false;
+    // A file that could not be read has no hash: nothing is offered in its place.
+    resetRow.hidden = vcfg.content_hash === "absent";
   } else {
     errorsBox.hidden = true;
     resetRow.hidden = true;

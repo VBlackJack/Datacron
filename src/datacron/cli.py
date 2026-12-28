@@ -93,7 +93,12 @@ from datacron.core.paths import (
     sidecar_index_db,
     sidecar_vault_config,
 )
-from datacron.core.policy import SystemPolicyError, load_system_policy
+from datacron.core.policy import (
+    SystemPolicyError,
+    is_surely_within,
+    load_system_policy,
+    resolve_or_keep_spelling,
+)
 from datacron.core.scope import LinkedPathError, SingleTenantVaultScope
 from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
@@ -3976,7 +3981,6 @@ def mcp_install(
         _error(t("cli.mcp.unknown_client", client=repr(client)))
     vault_root = _resolve_vault_root(vault, settings)
 
-    from datacron.core.paths import is_within  # noqa: PLC0415
     from datacron.installers.claude_desktop import (  # noqa: PLC0415
         ClaudeDesktopConfigError,
         config_path_for_platform,
@@ -4022,7 +4026,7 @@ def mcp_install(
             for part in split_env_paths(existing_env[ENV_WRITE_PATHS])
             if Path(part).expanduser().is_absolute()
             and any(
-                is_within(Path(part).expanduser().resolve(), root)
+                is_surely_within(resolve_or_keep_spelling(Path(part).expanduser()), root)
                 for root in active_policy.allowed_write_roots
             )
         ]

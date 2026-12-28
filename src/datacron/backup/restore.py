@@ -69,6 +69,7 @@ __all__ = [
     "ImportResult",
     "check_target",
     "import_archive",
+    "inside",
     "live_roots",
     "role_path",
     "temporary_folders",
@@ -110,7 +111,9 @@ def live_roots() -> list[Path]:
         for name in (ENV_VAULT_ROOT, ENV_MEMORY_ROOT):
             value = env.get(name)
             if isinstance(value, str) and value.strip():
-                roots.append(Path(value.strip()).expanduser().resolve())
+                root = _live_root(value.strip())
+                if root is not None:
+                    roots.append(root)
     try:
         profiles = read_profiles()[0]
     except BackupError:
@@ -118,6 +121,33 @@ def live_roots() -> list[Path]:
     for profile in profiles.values():
         roots.extend(Path(folder) for folder in (profile.vault_root, profile.memory_root) if folder)
     return roots
+
+
+def _live_root(text: str) -> Path | None:
+    """Return the folder a client entry names, by its spelling when its disk does not answer."""
+    try:
+        typed = Path(text).expanduser()
+    except RuntimeError:
+        return None  # the home folder is unknown: no folder can be named
+    try:
+        return typed.resolve()
+    except (OSError, RuntimeError, ValueError):
+        # A locked or failing disk: the folder is still in use and stays protected.
+        return strip_extended_length_prefix(Path(os.path.abspath(typed)))
+
+
+def inside(folder: Path, root: Path) -> bool:
+    """Whether ``folder`` is ``root`` or under it, by their spelling when a disk does not answer."""
+    try:
+        return is_within(folder, root)
+    except (OSError, RuntimeError):
+        return _spelled(folder).is_relative_to(_spelled(root))
+
+
+def _spelled(path: Path) -> Path:
+    """Return ``path`` absolute and in one case, from its text alone."""
+    absolute = Path(os.path.abspath(os.path.expanduser(path)))
+    return Path(os.path.normcase(strip_extended_length_prefix(absolute)))
 
 
 def check_target(target: Path, in_use: Sequence[Path]) -> Path:
@@ -145,7 +175,7 @@ def _checked_target(target: Path, live_roots: Sequence[Path]) -> Path:
     on_disk = openable_path(resolved)
     if on_disk.exists() and (not on_disk.is_dir() or any(on_disk.iterdir())):
         raise BackupError("backup.error.target_not_empty", path=str(resolved))
-    live = next((root for root in live_roots if is_within(resolved, root)), None)
+    live = next((root for root in live_roots if inside(resolved, root)), None)
     if live is None:
         live = next(
             (
@@ -174,12 +204,16 @@ def _refuse_online(target: Path) -> None:
     online = None if ".." in typed.parts else drive_by_name(typed)
     if online is None:
         try:
-            resolved = strip_extended_length_prefix(openable_path(typed).resolve())
+            # The letter is judged first, from the text alone: a cloud drive may hang or fail.
+            drive = unknown_drive(strip_extended_length_prefix(Path(os.path.abspath(typed))))
+            if drive is None:
+                resolved = strip_extended_length_prefix(openable_path(typed).resolve())
+                online = drive_by_name(resolved)
+                if online is None:
+                    drive = unknown_drive(resolved)
         except (OSError, RuntimeError, ValueError):
             return
-        online = drive_by_name(resolved)
         if online is None:
-            drive = unknown_drive(resolved)
             if drive is None:
                 return
             raise BackupError(

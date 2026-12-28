@@ -194,7 +194,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from datacron import __version__
-from datacron.backup import BackupError, printable
+from datacron.backup import BackupError, make_private, printable
 from datacron.backup.archive import (
     FORMAT_NAME,
     FORMAT_VERSION,
@@ -239,6 +239,7 @@ from datacron.backup.restore import (
     ImportResult,
     check_target,
     import_archive,
+    inside,
     live_roots,
     temporary_folders,
 )
@@ -259,7 +260,7 @@ from datacron.core.config import (
     enforce_system_policy,
     get_settings,
 )
-from datacron.core.durability import ReadOnlyModeError
+from datacron.core.durability import ReadOnlyModeError, atomic_durable_write
 from datacron.core.logger import get_logger
 from datacron.core.paths import (
     is_within,
@@ -787,7 +788,7 @@ def _typed(text: str) -> tuple[str, list[dict[str, Any]]]:
 
 
 def _same(first: Path, second: Path) -> bool:
-    return is_within(first, second) and is_within(second, first)
+    return inside(first, second) and inside(second, first)
 
 
 def _places() -> list[Path]:
@@ -820,11 +821,13 @@ def _recorded(record: Path) -> dict[str, Any] | None:
 
 def _record(record: Path, result: Mapping[str, Any]) -> None:
     """Keep what a restore gave; failing to never fails the restore."""
-    partial_record = record.with_name(f"{record.name}.partial")
     try:
         record.parent.mkdir(parents=True, exist_ok=True)
-        partial_record.write_text(json.dumps(dict(result)), encoding="utf-8")
-        partial_record.replace(record)
+        created = not record.exists()
+        atomic_durable_write(record, json.dumps(dict(result)).encode("utf-8"))
+        # An existing file keeps the rights its owner gave it.
+        if created:
+            make_private(record)
     except OSError as exc:
         _LOGGER.warning("The result of the restore was not kept: %s", type(exc).__name__)
 
@@ -879,7 +882,7 @@ def _dated(stamp: float) -> str:
 
 
 def _touches(folder: Path, in_use: Sequence[Path]) -> bool:
-    return any(is_within(folder, used) or is_within(used, folder) for used in in_use)
+    return any(inside(folder, used) or inside(used, folder) for used in in_use)
 
 
 def _confined(in_use: Sequence[Path]) -> bool:
@@ -890,7 +893,7 @@ def _confined(in_use: Sequence[Path]) -> bool:
     """
     roots = _allowed_roots()
     return bool(roots) and all(
-        any(is_within(root, used) for used in in_use) or _cannot_receive(root) for root in roots
+        any(inside(root, used) for used in in_use) or _cannot_receive(root) for root in roots
     )
 
 

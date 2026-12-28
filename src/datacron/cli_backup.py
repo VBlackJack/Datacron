@@ -23,7 +23,7 @@ import sqlite3
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Final, NoReturn, TextIO
@@ -65,16 +65,19 @@ from datacron.backup.configure import (
     yes_needed,
 )
 from datacron.backup.destinations import (
+    ONEDRIVE_KINDS,
     ONEDRIVE_SHORTCUT,
     Suggestion,
     is_network_path,
     is_synced,
     is_synced_by_system,
     is_synced_for_panel,
+    reaches_onedrive,
     require_marked,
     resolve_destination,
     same_volume,
     suggestions,
+    typed_folder,
 )
 from datacron.backup.layout import (
     REASON_UNSAFE_NAME,
@@ -484,6 +487,8 @@ def _restored_settings(result: ImportResult) -> Settings:
                 "read_paths": roots,
                 "write_paths": roots,
                 "runbook_vault": None,
+                # The mounts belong to the vault the environment names, not to this one.
+                "extra_read_vaults": {},
             }
         )
     )
@@ -748,7 +753,27 @@ def _ask_destination(kept: str | None) -> str:
     return str(answer).strip().strip('"')
 
 
-def _choose_destination(sources: VaultSources, kept: str | None = None) -> Path:
+@dataclass(frozen=True, slots=True)
+class _Named:
+    """A destination, with what its resolved path no longer tells."""
+
+    folder: Path
+    # As it was written, when a path was: a link may carry the name of a drive.
+    typed: Path | None = None
+    # It comes from the OneDrive shortcut or proposal, so it is uploaded.
+    onedrive: bool = False
+
+
+def _named(text: str) -> _Named:
+    """Resolve what was typed or stored as a destination, keeping how it was written."""
+    folder = resolve_destination(text)
+    written = strip_extended_length_prefix(Path(text.strip()))
+    if str(written).casefold() == ONEDRIVE_SHORTCUT:
+        return _Named(folder, onedrive=True)
+    return _Named(folder, typed_folder(written))
+
+
+def _choose_destination(sources: VaultSources, kept: str | None = None) -> _Named:
     """Let the owner pick a suggestion or type a folder; never choose for them.
 
     ``kept`` is the destination already configured, which an empty answer keeps.
@@ -772,12 +797,13 @@ def _choose_destination(sources: VaultSources, kept: str | None = None) -> Path:
     while True:
         answer = _ask_destination(kept)
         if not answer and kept is not None:
-            return resolve_destination(kept)
+            return _named(kept)
         if answer.isdecimal():
             if 1 <= int(answer) <= len(found):
-                return found[int(answer) - 1].path
+                row = found[int(answer) - 1]
+                return _Named(row.path, onedrive=row.kind in ONEDRIVE_KINDS)
         elif _names_a_folder(answer):
-            return resolve_destination(answer)
+            return _named(answer)
         typer.echo(_text("cli.backup.destination_not_listed", {"answer": answer}))
 
 
@@ -952,7 +978,7 @@ def configure_command(
         held = previous or (replaced[-1][1] if replaced else None)
         roots = [sources.vault_root, sources.memory_base]
         # Somebody re-running configure with nothing to change may want another folder.
-        folder, picked = _destination_folder(
+        named, picked = _destination_folder(
             destination,
             sources,
             roots,
@@ -963,12 +989,13 @@ def configure_command(
             and not acknowledge
             and not assume_yes,
         )
+        folder = named.folder
         known = held is not None and held.destination == str(folder)
         kept = kept_options(held, known, force_synced, with_history, interval_hours, include_docs)
         with_history = kept.with_history
         interval_hours = kept.interval_hours
         synced, declared_local, unsure = _sent_online(
-            folder,
+            named,
             stored=kept.synced,
             option=force_synced,
             declared=held is not None and known and held.declared_local,
@@ -982,11 +1009,11 @@ def configure_command(
             history=not local_refused,
             local_copies=synced and not with_history and not local_refused,
         )
-        histories = histories_accepted(held, known=known)
-        if synced:
-            histories = _accept_synced(
-                folder, sources, settings, held, known=known, given=acknowledge
-            )
+        histories = (
+            _accept_synced(folder, sources, settings, held, known=known, given=acknowledge)
+            if synced
+            else histories_accepted(held, known=known)
+        )
         acknowledged = synced or (held is not None and known and held.cleartext_acknowledged)
         if local_refused:
             path = str(local_backups_dir(key))
@@ -1058,37 +1085,33 @@ def _destination_folder(
     held: BackupProfile | None,
     *,
     offer: bool,
-) -> tuple[Path, bool]:
+) -> tuple[_Named, bool]:
     """Return the folder to back up to, and whether it was picked and needs a confirmation.
 
     A configured folder whose marker matches is kept, or offered when ``offer`` is set.
     It was confirmed when first chosen, so keeping it asks nothing.
     """
-    named = destination is not None
-    kept = None if named else marked_destination(held)
+    given = destination is not None
+    kept = None if given else marked_destination(held)
     if kept is not None and not (offer and _interactive()):
         destination = kept
-    folder = _checked_folder(destination, sources, roots, kept)
-    if kept is not None and str(folder) == kept:
-        typer.echo(_text("cli.backup.destination_kept", {"path": folder}))
-        return folder, False
-    return folder, not named
+    named = _checked_folder(destination, sources, roots, kept)
+    if kept is not None and str(named.folder) == kept:
+        typer.echo(_text("cli.backup.destination_kept", {"path": named.folder}))
+        return named, False
+    return named, not given
 
 
 def _checked_folder(
     destination: str | None, sources: VaultSources, roots: list[Path], kept: str | None
-) -> Path:
+) -> _Named:
     """Return the destination named or picked, refusing one that cannot receive backups."""
-    folder = (
-        _choose_destination(sources, kept)
-        if destination is None
-        else resolve_destination(destination)
-    )
-    return checked_folder(folder, roots)
+    named = _choose_destination(sources, kept) if destination is None else _named(destination)
+    return replace(named, folder=checked_folder(named.folder, roots))
 
 
 def _sent_online(
-    folder: Path,
+    named: _Named,
     *,
     stored: bool,
     option: bool | None,
@@ -1099,12 +1122,23 @@ def _sent_online(
     """Tell whether ``folder`` is synced, was declared local, or is only named so.
 
     A folder that only its name says is sent online is for the person to decide. Where
-    the system itself syncs, no declaration counts.
+    the system itself syncs, no declaration counts. The path as written is judged too,
+    since a link loses its name once resolved.
     """
-    synced = stored or is_synced(folder)
-    if synced or not is_synced_for_panel(folder):
-        return synced, False, False
-    system = is_synced_by_system(folder)
+    folder = named.folder
+    spellings = [folder] if named.typed is None else [folder, named.typed]
+    synced = (
+        stored
+        or named.onedrive
+        or (named.typed is not None and is_synced(named.typed))
+        or reaches_onedrive(folder)
+    )
+    if synced:
+        return True, False, False
+    if not any(map(is_synced_for_panel, spellings)):
+        # A folder kept as it was keeps the declaration stored for it.
+        return False, declared and not acknowledge, False
+    system = any(map(is_synced_by_system, spellings))
     if not system and (option is False or (declared and not acknowledge)):
         return False, True, False
     if option is False or acknowledge or (_interactive() and not assume_yes):
