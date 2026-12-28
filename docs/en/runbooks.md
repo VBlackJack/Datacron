@@ -185,6 +185,10 @@ vault). A server never starts a half-configured set of domains. The only partial
 policy: a domain whose root is outside `allowed_write_roots` is dropped alone, with a
 warning, and the other domains stay available.
 
+A locked disk is not such a case: when the folder of the runbook vault or of a single domain cannot
+be read, the server starts without `runbook_capture`, for every domain, and writes nothing in
+another folder. Restart the assistant once the disk is back.
+
 ### One writer per domain
 
 Each domain has its own writer, confined to the domain root, with the ordinary locks,

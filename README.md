@@ -266,7 +266,7 @@ Useful environment variables:
 | `DATACRON_READ_PATHS` | empty | read allowlist; client setup sets it to the vault(s) |
 | `DATACRON_WRITE_PATHS` | empty | write allowlist; empty = write tools disabled |
 | `DATACRON_POLICY_FILE` | unset | optional explicit overlay for locked enterprise `policy.yaml` (merges at the strictest ceiling per field with the OS policy path) |
-| `DATACRON_BLOCK_SECRET_WRITES` | `false` | opt-in write secret guard rejecting a write when the resulting note holds a high-confidence credential it did not already hold (manifest payloads are checked whole) |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | opt-in write secret guard rejecting a write when the resulting note holds a high-confidence credential it did not already hold (the notes of a manifest are checked whole, its `VAULT.yaml` is compared with the current file) |
 | `DATACRON_MAX_RESULT_COUNT` | `20` | maximum number of results returned (`list_notes` pages may reach 100) |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | token budget for search results |
 | `DATACRON_REPAIR_MIN_INTERVAL_SECONDS` | `30` | minimum interval between repair-on-read sweeps; `0` = every read |
@@ -498,7 +498,7 @@ with a suitable question set to measure behavior on your own notes.
 - Content returned to clients is wrapped in `<vault_content>...</vault_content>`.
 - Results are bounded by count and by token budget.
 - Filesystem access is confined by `DATACRON_READ_PATHS` and `DATACRON_WRITE_PATHS`, with non-overridable OS-level ceilings via `policy.yaml` / `DATACRON_POLICY_FILE`.
-- Likely secrets are redacted in logs and in the text returned to clients, and `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`) rejects, before commit, a write whose resulting note holds a high-confidence credential it did not already hold (manifest payloads are checked whole).
+- Likely secrets are redacted in logs and in the text returned to clients, and `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`) rejects, before commit, a write whose resulting note holds a high-confidence credential it did not already hold (the notes of a manifest are checked whole, its `VAULT.yaml` is compared with the current file).
 - MCP operations are audited in the local logs and exportable via `datacron audit export --format json|csv` (`chain_verified` proof + spreadsheet formula neutralization).
 
 ## CLI commands

@@ -20,9 +20,16 @@ Changing the payload or target while reusing the key returns `WriteConflictError
 ```
 
 The existing journal stores hashes of the key and canonical arguments, not their raw content.
-Recovery and key verification run under the cross-process mutation lock, before CAS and before
-the mutation callback. A pending transaction that never wrote the note can be attempted again;
-a recovered committed transaction returns its receipt without repeating the edit.
+Recovery and key verification run under the cross-process mutation lock, before CAS and before the
+mutation callback. A pending transaction that never wrote the note can be attempted again; a
+recovered committed transaction returns its receipt without repeating the edit. An identical retry
+of `remember` or `runbook_capture` also finishes the interrupted write that it repeats, with the
+other note writes left unfinished in the vault that nothing blocks. An unfinished organization
+manifest is not one of them: the retry can then answer `recovery_required`. If the file was changed
+by another program in between, the retry answers `recovery_required`: see
+[operational health](operational-health.md). So repeat the call before you edit the file. When that
+write was closed by `datacron ops repair --action adopt-disk`, the same `request_id` is refused:
+read the note again, and use a new one if the change is still wanted.
 
 The initial keyed success includes `operation_id`, `committed=true`, `replayed=false`,
 `rel_path`, `content_hash` and `indexed=true`, plus the ordinary tool-specific result.

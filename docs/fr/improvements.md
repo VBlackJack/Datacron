@@ -19,10 +19,18 @@ entre outils et clients. Sa réutilisation avec un contenu ou une cible différe
 }
 ```
 
-Le journal conserve les empreintes de la clé et des arguments, sans leur contenu brut.
-La récupération et le contrôle de la clé se font sous le verrou interprocessus, avant le CAS
-et avant la modification. Une transaction interrompue avant écriture peut être tentée à nouveau ;
-une transaction déjà écrite et récupérée renvoie son reçu sans répéter la modification.
+Le journal conserve les empreintes de la clé et des arguments, sans leur contenu brut. La
+récupération et le contrôle de la clé se font sous le verrou interprocessus, avant le CAS et avant
+la modification. Une transaction interrompue avant écriture peut être tentée à nouveau ; une
+transaction déjà écrite et récupérée renvoie son reçu sans répéter la modification. Un nouvel essai
+identique de `remember` ou de `runbook_capture` termine aussi l'écriture interrompue qu'il répète,
+avec les autres écritures de notes restées inachevées dans le vault que rien ne bloque. Un manifeste
+d'organisation inachevé n'en fait pas partie : l'essai peut alors répondre `recovery_required`. Si
+un autre programme a changé le fichier entre les deux, le nouvel essai répond `recovery_required` :
+voir la [santé opérationnelle](operational-health.md). Répète donc l'appel avant de modifier le
+fichier. Quand cette écriture a été close par `datacron ops repair --action adopt-disk`, le même
+`request_id` est refusé : relis la note, et utilise-en un nouveau si le changement est toujours
+voulu.
 
 Le premier succès contient `operation_id`, `committed=true`, `replayed=false`, `rel_path`,
 `content_hash`, `indexed=true` et le résultat habituel de l'outil. Le rejeu contient le reçu commun,
