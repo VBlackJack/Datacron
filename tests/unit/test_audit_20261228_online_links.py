@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 import time
 from collections.abc import Iterator
@@ -329,11 +330,50 @@ def test_an_export_from_inside_a_linked_drive_folder_gives_its_notice(
     named = tmp_path.resolve() / "Dropbox"
     _link(named, cloud)
     monkeypatch.chdir(named)
+    # A shell names the folder it entered; chdir alone does not.
+    monkeypatch.setenv("PWD", str(named))
 
     result = _invoke("export", "copy.zip", *_flags(vaults))
 
     notice = translate("backup.notice.export_synced", path=str(cloud / "copy.zip"))
     assert notice in result.output
+
+
+def test_a_relative_path_starts_from_the_folder_the_shell_names(
+    tmp_path: Path, cloud: Path, link: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(destinations, "_platform", lambda: "linux")
+    monkeypatch.chdir(cloud)
+    typed = Path("copy.zip")
+    followed = Path(os.getcwd()) / typed
+
+    monkeypatch.setenv("PWD", str(link))
+    assert destinations.typed_folder(typed) == link / typed
+    assert destinations.typed_folder(cloud / typed) == cloud / typed
+
+    stale, relative, missing = str(tmp_path.resolve()), os.path.relpath(link), str(link / "gone")
+    for ignored in (stale, relative, missing, ""):
+        monkeypatch.setenv("PWD", ignored)
+        assert destinations.typed_folder(typed) == followed, ignored
+    monkeypatch.delenv("PWD")
+    assert destinations.typed_folder(typed) == followed
+
+    def unreadable(_first: str, _second: str) -> bool:
+        raise OSError
+
+    monkeypatch.setenv("PWD", str(link))
+    monkeypatch.setattr(os.path, "samefile", unreadable)
+    assert destinations.typed_folder(typed) == followed
+
+
+def test_windows_takes_no_folder_from_the_environment(
+    cloud: Path, link: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(destinations, "_platform", lambda: "win32")
+    monkeypatch.chdir(cloud)
+    monkeypatch.setenv("PWD", str(link))
+
+    assert destinations.typed_folder(Path("copy.zip")) == Path(os.getcwd()) / "copy.zip"
 
 
 def test_an_export_that_leaves_a_drive_folder_through_dots_gives_no_notice(
@@ -345,6 +385,60 @@ def test_an_export_that_leaves_a_drive_folder_through_dots_gives_no_notice(
 
     target = str(tmp_path.resolve() / "copy.zip")
     assert translate("backup.notice.export_synced", path=target) not in result.output
+
+
+# A restore typed from inside a folder
+
+
+def _import_from(
+    folder: Path,
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *words: str,
+    expect: int = 0,
+) -> str:
+    """Restore to relative targets, typed by a shell that stands in ``folder``."""
+    archive = tmp_path.resolve() / "copy.zip"
+    _invoke("export", archive, *_flags(vaults))
+    monkeypatch.chdir(folder)
+    monkeypatch.setenv("PWD", str(folder))
+    targets = ("--vault", "out", "--memory-vault", "out-memory")
+    return _invoke("import", archive, *targets, *words, expect=expect).output
+
+
+def test_a_restore_from_inside_a_linked_drive_folder_is_refused(
+    vaults: Vaults, tmp_path: Path, cloud: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    named = tmp_path.resolve() / "Dropbox"
+    _link(named, cloud)
+
+    said = _import_from(named, vaults, tmp_path, monkeypatch, expect=1)
+
+    assert translate("backup.error.target_online", path="out", online=str(named)) in said
+    assert not list(cloud.iterdir())
+
+
+def test_the_permission_restores_into_a_linked_drive_folder(
+    vaults: Vaults, tmp_path: Path, cloud: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    named = tmp_path.resolve() / "Dropbox"
+    _link(named, cloud)
+
+    _import_from(named, vaults, tmp_path, monkeypatch, "--allow-online")
+
+    assert (cloud / "out").is_dir()
+
+
+def test_a_relative_target_in_an_ordinary_folder_is_taken(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ordinary = tmp_path.resolve() / "ordinary"
+    ordinary.mkdir()
+
+    _import_from(ordinary, vaults, tmp_path, monkeypatch)
+
+    assert (ordinary / "out").is_dir()
 
 
 # A backup set up before

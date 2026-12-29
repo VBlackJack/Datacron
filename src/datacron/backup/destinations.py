@@ -113,6 +113,8 @@ ONEDRIVE_KINDS: Final[frozenset[str]] = frozenset({KIND_COMPANY, KIND_PERSONAL, 
 _ENV_COMPANY: Final[str] = "OneDriveCommercial"
 _ENV_PERSONAL: Final[str] = "OneDriveConsumer"
 _ENV_DEFAULT: Final[str] = "OneDrive"
+# Where a POSIX shell keeps the current folder as it was entered, links included.
+_ENV_SHELL_FOLDER: Final[str] = "PWD"
 _ONEDRIVE_VARIABLES: Final[tuple[tuple[str, str], ...]] = (
     (_ENV_COMPANY, KIND_COMPANY),
     (_ENV_PERSONAL, KIND_PERSONAL),
@@ -363,13 +365,33 @@ def leads_to_onedrive(path: Path, environ: Mapping[str, str] | None = None) -> b
     return any(reaches_onedrive(folder, environ) for folder in real)
 
 
+def _shell_folder() -> Path | None:
+    """Return the current folder as the shell names it, links kept, as ``pwd -L`` does.
+
+    Outside Windows ``os.getcwd`` has already followed them. A value that does not name
+    the folder the process is in is ignored.
+    """
+    if _platform() == "win32":
+        return None
+    named = os.environ.get(_ENV_SHELL_FOLDER, "")
+    with suppress(OSError):
+        if os.path.isabs(named) and os.path.samefile(named, os.curdir):
+            return Path(named)
+    return None
+
+
 def typed_folder(path: Path) -> Path:
     """Return ``path`` as written, made absolute and without "..", links not followed.
 
     The names it goes through tell what a resolved path no longer does; one that ".."
     leaves again is not among them.
     """
-    return Path(os.path.normpath(path.expanduser().absolute()))
+    typed = path.expanduser()
+    if not typed.is_absolute():
+        start = _shell_folder()
+        if start is not None:
+            typed = start / typed
+    return Path(os.path.normpath(typed.absolute()))
 
 
 def is_synced(path: Path, environ: Mapping[str, str] | None = None) -> bool:

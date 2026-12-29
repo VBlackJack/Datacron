@@ -33,7 +33,7 @@ from uuid import uuid4
 
 from datacron.backup import BackupError
 from datacron.backup.archive import Manifest, Opener, extract_archive, verify_archive
-from datacron.backup.destinations import drive_by_name, unknown_drive
+from datacron.backup.destinations import drive_by_name, typed_folder, unknown_drive
 from datacron.backup.layout import (
     DOCS_ROLE,
     LAYOUT_DUAL,
@@ -201,7 +201,11 @@ def _refuse_online(target: Path) -> None:
     except RuntimeError:
         return
     # A ".." may leave the folder a name stands for: only the resolved path can tell.
-    online = None if ".." in typed.parts else drive_by_name(typed)
+    try:
+        # Made absolute from its text, so the names of the current folder count too.
+        online = None if ".." in typed.parts else drive_by_name(typed_folder(typed))
+    except OSError:
+        return  # the current folder is gone
     if online is None:
         try:
             # The letter is judged first, from the text alone: a cloud drive may hang or fail.
