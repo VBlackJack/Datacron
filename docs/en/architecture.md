@@ -489,7 +489,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   ├── eval-questions.example.yaml
 │   └── conversations/                 # Conversation trace samples
 ├── scripts/
-│   ├── check_invariants.py            # ruff + mypy + invariant tests (CI gate)
+│   ├── check_invariants.py            # Local gate: ruff + mypy + invariant tests (CI: --static-only)
 │   ├── ci_scope.py                    # CI matrix: docs-only, version bump, full
 │   ├── clear_execstack.py             # Linux ELF PT_GNU_STACK clearing & verification
 │   ├── bump_version.py                # CalVer bump

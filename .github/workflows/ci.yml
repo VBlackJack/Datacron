@@ -96,8 +96,10 @@ jobs:
       - name: Third-party notices match uv.lock
         run: python scripts/generate_python_notices.py --check
 
+      # The tests marked invariants run once, in the full suite below, which has no
+      # filter.
       - name: Blocking invariant gate
-        run: uv run --python "${{ matrix.python-version }}" --frozen --no-sync --extra dev python scripts/check_invariants.py
+        run: uv run --python "${{ matrix.python-version }}" --frozen --no-sync --extra dev python scripts/check_invariants.py --static-only
 
       - name: Require Windows symlink test capability
         if: runner.os == 'Windows'
@@ -109,8 +111,11 @@ jobs:
         if: runner.os == 'Linux' && matrix.python-version == '3.12'
         run: uv run --python "${{ matrix.python-version }}" --frozen --extra dev --extra build pytest tests/unit/test_clear_execstack.py
 
+      # One process per CPU. loadfile keeps a file on one process because some files
+      # use fixed names or module fixtures. Coverage of the processes is combined
+      # before the threshold is applied.
       - name: Full regression suite with coverage
-        run: uv run --python "${{ matrix.python-version }}" --frozen --no-sync --extra dev pytest --cov=datacron --cov-report=term-missing
+        run: uv run --python "${{ matrix.python-version }}" --frozen --no-sync --extra dev pytest -n auto --dist=loadfile --cov=datacron --cov-report=term-missing
 
   shellcheck:
     name: ShellCheck

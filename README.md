@@ -612,7 +612,8 @@ python scripts/check_invariants.py
 ```
 
 `python scripts/check_invariants.py` is the local gate: run it with the commands above before
-you push, as CI does.
+you push. CI runs the same checks, and runs the tests marked `invariants` once, within the
+whole suite.
 
 ## License
 
