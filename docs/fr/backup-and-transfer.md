@@ -534,6 +534,13 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
    que ce dossier existe ou non : les autres programmes le retireraient et ouvriraient le dossier
    voisin.
 
+   **Si le disque de tes anciennes notes est verrouillé ou en panne**, l'import fonctionne quand
+   même. Ensuite, donne `--vault` aux autres commandes, et aussi `--memory-vault` si ta mémoire est
+   dans un vault séparé. Pour ne plus avoir à les taper, change les variables `DATACRON_` qui
+   nomment les anciens dossiers pour qu'elles nomment les nouveaux. Avec `--client`, un vault de
+   lecture supplémentaire placé sur ce disque n'est pas repris : ajoute-le de nouveau quand le
+   disque est revenu.
+
    Un import interrompu net (coupure de courant, fenêtre fermée) peut laisser un dossier nommé
    `.dc-import-...` à côté de la cible : tu peux le supprimer.
 
@@ -661,10 +668,11 @@ utiliser un dossier qui a perdu ce fichier, relance `configure`.
 **Si un programme envoie le dossier sur internet, traite-le comme synchronisé.** `configure`
 reconnaît :
 
-- les dossiers **OneDrive**, et sur Mac les dossiers sous `Library/CloudStorage` et
-  `Library/Mobile Documents`. Ils sont toujours synchronisés ;
-- **les autres espaces, au nom du dossier** : Google Drive, Proton Drive, Dropbox (aussi
-  `Dropbox (Equipe)` ou `Equipe Dropbox`), Nextcloud, iCloud Drive, pCloud Drive, kDrive.
+- les dossiers **OneDrive**, même quand un lien y mène. Ils sont toujours synchronisés ;
+- **sur Mac**, les dossiers sous `Library/CloudStorage` et `Library/Mobile Documents` ;
+- **les autres espaces, au nom du dossier** ou du lien que tu tapes : Google Drive, Proton Drive,
+  Dropbox (aussi `Dropbox (Equipe)` ou `Equipe Dropbox`), Nextcloud, iCloud Drive, pCloud Drive,
+  kDrive.
 
 Il ne reconnaît pas un dossier renommé, un partage réseau, la lettre de lecteur qu'ajoute un
 programme cloud, un dossier nommé seulement `My Drive`, ni, sur Mac, Bureau et Documents quand
@@ -690,6 +698,18 @@ tant que tu ne l'as pas accepté. Fais l'une de ces deux choses :
   lance `configure` avec `--synced` ;
 - il reste sur cet ordinateur : lance `configure` avec `--not-synced`, avec les mêmes options
   `--vault` et `--memory-vault` qu'avant.
+
+**Si tes sauvegardes vont déjà dans un dossier OneDrive que Datacron prenait pour un dossier ordinaire**,
+parce que le OneDrive de cet ordinateur est un lien vers un dossier qui porte un autre nom, la
+prochaine sauvegarde fait une copie complète sur cet ordinateur, n'envoie rien, et se termine par
+une erreur : le dossier est synchronisé et les archives ne sont pas chiffrées. Sur la carte, clique
+sur **Voir ce qui serait envoyé**, ou lance `configure` avec `--acknowledge-cleartext`. Les archives
+complètes déjà envoyées y restent, et peuvent y être lues, jusqu'à ce que d'autres sauvegardes les
+remplacent. Pour les retirer plus tôt, supprime-les, puis vide la corbeille du compte en ligne.
+
+**Si tu as choisi ton dossier de sauvegarde par un lien qui porte le nom d'un autre espace**, comme
+`Dropbox`, avant cette version, Datacron ne peut plus le voir : il n'a gardé que le dossier derrière
+le lien. Si ce dossier est envoyé sur internet, relance `configure` avec `--synced`.
 
 Les archives d'une sauvegarde régulière ne sont pas chiffrées, et les personnes qui administrent le compte qui détient le
 dossier peuvent les lire. `configure` le dit une fois et demande une confirmation, ou accepte

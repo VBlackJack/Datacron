@@ -51,6 +51,7 @@ from datacron.core.link_guards import (
     is_link_stat,
     is_within,
 )
+from datacron.core.policy import resolve_or_keep_spelling
 
 __all__ = [
     "ASCII_CONTROL_CHAR_BOUNDARY",
@@ -433,6 +434,11 @@ def _resolve(path: Path) -> Path:
     return Path(path).expanduser().resolve()
 
 
+def _named(path: Path) -> Path:
+    """``_resolve`` for a folder only compared: a locked disk keeps its spelling."""
+    return resolve_or_keep_spelling(Path(path).expanduser())
+
+
 def assert_within_resolved_roots(
     path: Path,
     resolved_roots: Sequence[Path],
@@ -606,7 +612,7 @@ def effective_memory_root(
         return None
     if (
         resolved_settings.vault_root is None
-        or _resolve(resolved_settings.vault_root) != resolved_vault
+        or _named(resolved_settings.vault_root) != resolved_vault
     ):
         return None
     resolved_memory = _resolve(resolved_settings.memory_root)
@@ -630,7 +636,7 @@ def effective_extra_read_vaults(
             return {}
         if (
             resolved_settings.vault_root is None
-            or _resolve(resolved_settings.vault_root) != resolved_vault
+            or _named(resolved_settings.vault_root) != resolved_vault
         ):
             return {}
         source = resolved_settings.extra_read_vaults

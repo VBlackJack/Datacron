@@ -55,7 +55,7 @@ from datacron.core.archive_pattern import (
     normalize_archive_subfolder,
 )
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
-from datacron.core.link_guards import inspect_unlinked_host_path, is_within
+from datacron.core.link_guards import inspect_unlinked_host_path
 from datacron.core.memory_protocol import (
     SESSION_DEFAULT_PATHS,
     SESSION_DEFAULT_SECTIONS,
@@ -65,7 +65,12 @@ from datacron.core.memory_protocol import (
     SESSION_MAX_SECTIONS,
     SESSION_NOTE_CHARS,
 )
-from datacron.core.policy import EnterprisePolicy, load_system_policy
+from datacron.core.policy import (
+    EnterprisePolicy,
+    is_surely_within,
+    load_system_policy,
+    resolve_or_keep_spelling,
+)
 from datacron.core.query_expansion import default_query_expansion, normalize_term_map
 from datacron.core.regex_runtime import (
     RegexTimeoutError,
@@ -1757,15 +1762,15 @@ def _split_path_list(value: str | list[str | Path] | None) -> list[Path]:
     """Parse the OS-dependent path separator into a list of resolved Paths.
 
     Empty entries are dropped. ``~`` is expanded. Each entry is resolved to an
-    absolute path. The input may already be a list (for programmatic
-    construction in tests).
+    absolute path, or kept as spelled when its disk cannot answer. The input may
+    already be a list (for programmatic construction in tests).
     """
     if value is None or value == "":
         return []
     if isinstance(value, str):
         parts: list[str] = [p for p in value.split(os.pathsep) if p.strip()]
-        return [Path(p).expanduser().resolve() for p in parts]
-    return [Path(p).expanduser().resolve() for p in value]
+        return [resolve_or_keep_spelling(Path(p).expanduser()) for p in parts]
+    return [resolve_or_keep_spelling(Path(p).expanduser()) for p in value]
 
 
 def validate_extra_vault_prefix(raw_prefix: object) -> str:
@@ -1837,7 +1842,7 @@ def _parse_extra_read_vaults_value(value: object) -> dict[str, Path]:
         target_str = str(raw_target).strip() if raw_target is not None else ""
         if not target_str:
             raise ValueError(f"extra_read_vaults path for {prefix!r} must not be empty")
-        result[prefix] = Path(target_str).expanduser().resolve()
+        result[prefix] = resolve_or_keep_spelling(Path(target_str).expanduser())
     return result
 
 
@@ -2265,7 +2270,7 @@ class Settings(BaseSettings):
     def _expand_vault_root(cls, value: object) -> Path | None:
         if value is None or value == "":
             return None
-        return Path(str(value)).expanduser().resolve()
+        return resolve_or_keep_spelling(Path(str(value)).expanduser())
 
     @field_validator("extra_read_vaults", mode="before")
     @classmethod
@@ -2426,7 +2431,7 @@ def _policy_write_updates(
     filtered_writes = [
         path
         for path in settings.write_paths
-        if any(is_within(path, root) for root in allowed_roots)
+        if any(is_surely_within(path, root) for root in allowed_roots)
     ]
     if filtered_writes != settings.write_paths:
         updates["write_paths"] = filtered_writes
@@ -2434,7 +2439,8 @@ def _policy_write_updates(
     # allowed root lies inside it: the server then applies the policy to each runbook
     # domain root, so a domain inside the policy stays writable and the others drop.
     if settings.runbook_vault is not None and not any(
-        is_within(settings.runbook_vault, root) or is_within(root, settings.runbook_vault)
+        is_surely_within(settings.runbook_vault, root)
+        or is_surely_within(root, settings.runbook_vault)
         for root in allowed_roots
     ):
         updates["runbook_vault"] = None

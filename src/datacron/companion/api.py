@@ -129,7 +129,14 @@ from datacron.core.paths import (
     sidecar_vault_config,
     strip_prefix_from_error,
 )
-from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
+from datacron.core.policy import (
+    EnterprisePolicy,
+    SystemPolicyError,
+    env_names_an_unreadable_folder,
+    is_surely_within,
+    load_system_policy,
+    resolve_or_keep_spelling,
+)
 from datacron.core.sandbox import unwrap_vault_content
 from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.security import SecretRedactor
@@ -1806,6 +1813,23 @@ def companion_i18n_bundle(lang: str) -> dict[str, dict[str, str]]:
     return bundle
 
 
+def _resolved_or_spelled(path: Path) -> Path:
+    """Resolve a folder of the person; keep its spelling when its disk cannot be read.
+
+    A locked or failing disk must not stop the panel, which can bring the notes back on
+    another one.
+    """
+    return resolve_or_keep_spelling(path.expanduser())
+
+
+def _inside_or_unknown(path: Path, root: Path) -> bool:
+    """``is_within``, with a pair that cannot be compared counted as inside."""
+    try:
+        return is_within(path, root)
+    except OSError:
+        return True
+
+
 def _resolve_runtime_roots(
     profile: CompanionProfile,
     env_settings: Settings,
@@ -1818,18 +1842,18 @@ def _resolve_runtime_roots(
     index at an unrelated memory vault, so an empty profile memory field then means
     Single-Vault.
     """
-    env_vault = env_settings.vault_root.expanduser().resolve() if env_settings.vault_root else None
+    env_vault = _resolved_or_spelled(env_settings.vault_root) if env_settings.vault_root else None
     vault_str = profile.vault_path or (str(env_vault) if env_vault else "")
     if not vault_str:
         return None, None, _MEMORY_SOURCE_NONE
-    vault_root = Path(vault_str).expanduser().resolve()
+    vault_root = _resolved_or_spelled(Path(vault_str))
     memory_root: Path | None = None
     source = _MEMORY_SOURCE_NONE
     if profile.memory_vault_path:
-        memory_root = Path(profile.memory_vault_path).expanduser().resolve()
+        memory_root = _resolved_or_spelled(Path(profile.memory_vault_path))
         source = _MEMORY_SOURCE_PROFILE
     elif env_settings.memory_root is not None and env_vault is not None and env_vault == vault_root:
-        memory_root = env_settings.memory_root.expanduser().resolve()
+        memory_root = _resolved_or_spelled(env_settings.memory_root)
         source = _MEMORY_SOURCE_ENVIRONMENT
     if memory_root is not None and memory_root == vault_root:
         return vault_root, None, _MEMORY_SOURCE_NONE
@@ -1851,7 +1875,7 @@ def _unused_env_memory_root(
         return None
     if memory_source == _MEMORY_SOURCE_ENVIRONMENT:
         return None
-    env_memory = env_settings.memory_root.expanduser().resolve()
+    env_memory = _resolved_or_spelled(env_settings.memory_root)
     if env_memory == vault_root:
         return None
     return str(env_memory)
@@ -1870,7 +1894,7 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
             clean_prefix = validate_extra_vault_prefix(raw_prefix)
         except (TypeError, ValueError):
             continue
-        extra_map[clean_prefix] = Path(raw_path).expanduser().resolve()
+        extra_map[clean_prefix] = _resolved_or_spelled(Path(raw_path))
     read_paths = [vault_root]
     if memory_root is not None and memory_root not in read_paths:
         read_paths.append(memory_root)
@@ -1879,51 +1903,64 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
             read_paths.append(extra_root)
     if profile.enable_write:
         env_vault = (
-            env_settings.vault_root.expanduser().resolve() if env_settings.vault_root else None
+            _resolved_or_spelled(env_settings.vault_root) if env_settings.vault_root else None
         )
-        confined_env_writes = (
-            [
-                path
-                for path in (item.expanduser().resolve() for item in env_settings.write_paths)
-                if is_within(path, vault_root)
-                or (memory_root is not None and is_within(path, memory_root))
-            ]
+        env_writes = (
+            list(map(_resolved_or_spelled, env_settings.write_paths))
             if env_vault in (None, vault_root)
             else []
+        )
+        confined_env_writes = [
+            path
+            for path in env_writes
+            if is_surely_within(path, vault_root)
+            or (memory_root is not None and is_surely_within(path, memory_root))
+        ]
+        # A folder that cannot be judged may be one of these: the person did name folders.
+        # The policy may have dropped an unreadable folder from the list already.
+        maybe_confined = any(
+            _inside_or_unknown(path, vault_root)
+            or (memory_root is not None and _inside_or_unknown(path, memory_root))
+            for path in env_writes
+        ) or (
+            env_vault in (None, vault_root)
+            and env_names_an_unreadable_folder("DATACRON_WRITE_PATHS")
         )
         if confined_env_writes and memory_root is None and env_settings.memory_root is not None:
             # The environment memory root is not applied here. When a dropped write entry
             # covered its memory folder, keep this vault's own memory folder writable.
-            env_memory_dir = env_settings.memory_root.expanduser().resolve() / MEMORY_SUBFOLDER_NAME
+            env_memory_dir = _resolved_or_spelled(env_settings.memory_root) / MEMORY_SUBFOLDER_NAME
             single_memory_dir = vault_root / MEMORY_SUBFOLDER_NAME
             dropped_env_writes = [
                 path
-                for path in (item.expanduser().resolve() for item in env_settings.write_paths)
+                for path in map(_resolved_or_spelled, env_settings.write_paths)
                 if path not in confined_env_writes
             ]
             if any(
-                is_within(path, env_memory_dir) or is_within(env_memory_dir, path)
+                is_surely_within(path, env_memory_dir) or is_surely_within(env_memory_dir, path)
                 for path in dropped_env_writes
-            ) and not any(is_within(single_memory_dir, path) for path in confined_env_writes):
+            ) and not any(
+                # Unknown counts as covered here: nothing is added on a doubt.
+                _inside_or_unknown(single_memory_dir, path)
+                for path in confined_env_writes
+            ):
                 confined_env_writes.append(single_memory_dir)
         write_paths = (
             confined_env_writes
-            if confined_env_writes
+            if confined_env_writes or maybe_confined
             else default_write_paths(vault_root, memory_root=memory_root)
         )
     else:
         write_paths = []
-    updated = env_settings.model_copy(
-        update={
-            "vault_root": vault_root,
-            "memory_root": memory_root,
-            "extra_read_vaults": extra_map,
-            "read_paths": read_paths,
-            "write_paths": write_paths,
-            "durability": profile.durability,
-        }
-    )
-    return vault_root, enforce_system_policy(updated)
+    update = {
+        "vault_root": vault_root,
+        "memory_root": memory_root,
+        "extra_read_vaults": extra_map,
+        "read_paths": read_paths,
+        "write_paths": write_paths,
+        "durability": profile.durability,
+    }
+    return vault_root, enforce_system_policy(env_settings.model_copy(update=update))
 
 
 _SEARCH_SWEEP_CACHE_MAX: Final[int] = 16
@@ -2514,7 +2551,7 @@ def _within_roots(text: str, roots: tuple[Path, ...]) -> bool:
     candidate = Path(text).expanduser()
     try:
         return candidate.is_absolute() and any(
-            is_within(candidate.resolve(), root) for root in roots
+            is_surely_within(candidate.resolve(), root) for root in roots
         )
     except (OSError, RuntimeError, ValueError):
         return False
@@ -2620,31 +2657,44 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
     # The disk is asked once per root: the state is read again after most actions.
     is_folder = cache(_is_folder)
     vault_ready = vault_root is not None and is_folder(vault_root)
-    vault_cfg_snap = (
-        read_vault_config_snapshot(vault_root, settings=settings, locale=profile.ui_language)
-        if vault_root is not None and vault_ready
-        else VaultConfigSnapshot(
-            contract_version=1,
-            config_path="",
-            present=False,
-            content_hash="absent",
-            valid=True,
-            values=VaultConfig().model_dump(mode="json"),
-            errors=[],
-        )
-    )
-    index_stats = await _read_index_stats(
-        vault_root if vault_ready else None, settings, trust_last_check=True
-    )
-    is_dual = vault_root is not None and settings.memory_root is not None
     absent = _missing_folders(vault_root, settings.memory_root, is_folder)
     missing = absent[0] if absent else None
+    vault_cfg_snap = VaultConfigSnapshot(
+        contract_version=1,
+        config_path="",
+        present=False,
+        content_hash="absent",
+        valid=True,
+        values=VaultConfig().model_dump(mode="json"),
+        errors=[],
+    )
+    if vault_root is not None and vault_ready:
+        try:
+            vault_cfg_snap = read_vault_config_snapshot(
+                vault_root, settings=settings, locale=profile.ui_language
+            )
+        except OSError as exc:
+            # A missing folder is what the page says first. Otherwise the file itself
+            # does not answer: it is shown as one that cannot be used.
+            if not absent:
+                vault_cfg_snap = replace(
+                    vault_cfg_snap,
+                    present=True,
+                    valid=False,
+                    errors=[strip_prefix_from_error(exc)],
+                )
+    # The index and the read-only setting of a vault with a folder gone are not looked at:
+    # they sit in one of these folders, which may not even answer.
+    index_stats = await _read_index_stats(
+        vault_root if vault_ready and not absent else None, settings, trust_last_check=True
+    )
+    is_dual = vault_root is not None and settings.memory_root is not None
     read_only = bool(
         settings.read_only or (active_policy is not None and active_policy.force_read_only)
     )
     read_only_line = (
         None
-        if read_only or vault_root is None or not vault_ready
+        if read_only or vault_root is None or not vault_ready or absent
         else ineffective_read_only_line(vault_root, settings, snapshot=vault_cfg_snap)
     )
     return {
@@ -2811,7 +2861,7 @@ def _require_separate_folders(
                 clean_prefix = validate_extra_vault_prefix(raw_prefix)
             except (TypeError, ValueError):
                 continue
-            extra_resolved[clean_prefix] = Path(raw_extra_path.strip()).expanduser().resolve()
+            extra_resolved[clean_prefix] = _resolved_or_spelled(Path(raw_extra_path.strip()))
     try:
         validate_root_topology(
             resolved_fields["vault_path"],
@@ -2845,9 +2895,33 @@ def _clean_topology_folders(values: dict[str, Any]) -> None:
         }
 
 
+def _leave_unreadable_mounts_behind(
+    values: dict[str, Any], current: CompanionProfileSnapshot
+) -> None:
+    """Drop the stored mounts whose disk cannot answer, for a save that changes the vault.
+
+    One of them would stop the index of the new vault. A mount that answers stays.
+    """
+    extra = values.get(_EXTRA_FIELD)
+    if not isinstance(extra, Mapping):
+        return
+    stored = {clean_folder_text(path) for path in current.profile.extra_read_vaults.values()}
+
+    def _unreadable(text: object) -> bool:
+        if not isinstance(text, str) or text not in stored:
+            return False
+        try:
+            Path(text).expanduser().resolve()
+        except OSError:
+            return True
+        return False
+
+    values[_EXTRA_FIELD] = {prefix: path for prefix, path in extra.items() if not _unreadable(path)}
+
+
 def _same_folder(candidate: Path, text: str, known: str) -> bool:
     """Say whether a request names the folder the page was already showing."""
-    return bool(known) and (text == known or candidate == Path(known).expanduser().resolve())
+    return bool(known) and (text == known or candidate == _resolved_or_spelled(Path(known)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -2890,8 +2964,11 @@ def _named_folders(
         text = values.get(field)
         if not isinstance(text, str) or not text.strip():
             continue
-        candidate = Path(text).expanduser().resolve()
-        if text not in texts[field]:
+        if text in texts[field]:
+            # Left as it was: its disk may be locked while another folder changes.
+            candidate = _resolved_or_spelled(Path(text))
+        else:
+            candidate = Path(text).expanduser().resolve()
             # A relative text means another folder when the panel starts elsewhere.
             _require_absolute(text, field, locale)
         changed = not _same_folder(candidate, text, known[field])
@@ -3039,10 +3116,10 @@ def _require_settings_answer(
     typed = memory or str(values.get("vault_path", stored.vault_path) or "")
     if not typed:
         return
-    old_host = Path(stored.memory_vault_path or stored.vault_path).expanduser().resolve()
+    old_host = _resolved_or_spelled(Path(stored.memory_vault_path or stored.vault_path))
     new_host = resolved.get(field) or Path(typed).expanduser().resolve()
     # A folder that is gone holds no setting to compare with.
-    if old_host == new_host or not old_host.is_dir() or str(new_host) in accepted:
+    if old_host == new_host or not _is_folder(old_host) or str(new_host) in accepted:
         return
     before = _readable_settings_of(old_host)
     after = _readable_settings_of(new_host)
@@ -3131,7 +3208,7 @@ def _prepare_saved_folders(
     failing = (_FOLDER_FIELDS[0], vault_root)
     try:
         if str(vault_root) in create_missing and (
-            not allowed_roots or any(is_within(vault_root, root) for root in allowed_roots)
+            not allowed_roots or any(is_surely_within(vault_root, root) for root in allowed_roots)
         ):
             _make_folder(vault_root, created)
         if sidecar_target != vault_root:
@@ -3139,7 +3216,7 @@ def _prepare_saved_folders(
         if (sidecar_target.is_dir() or str(sidecar_target) in create_missing) and (
             not allowed_roots
             or any(
-                is_within(sidecar_target / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME, root)
+                is_surely_within(sidecar_target / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME, root)
                 for root in allowed_roots
             )
         ):
@@ -3218,6 +3295,8 @@ async def save_companion_topology(
             field="vault_path",
         )
     folders = _named_folders(values, current, locale)
+    if any(folder.changed and folder.field == _FOLDER_FIELDS[0] for folder in folders):
+        _leave_unreadable_mounts_behind(values, current)
     extras = _changed_missing_extras(values, current, locale)
     resolved_fields = {folder.field: folder.path for folder in folders}
     _validate_topology_payload(values, resolved_fields, locale=locale)
@@ -3243,10 +3322,10 @@ async def save_companion_topology(
             and not (candidate_sidecar / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file()
         )
         vault_outside = vault_needs_create and not any(
-            is_within(candidate_vault, root) for root in allowed_roots
+            is_surely_within(candidate_vault, root) for root in allowed_roots
         )
         sidecar_outside = sidecar_needs_create and not any(
-            is_within(candidate_sidecar / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME, root)
+            is_surely_within(candidate_sidecar / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME, root)
             for root in allowed_roots
         )
         if vault_outside or sidecar_outside:
@@ -3483,6 +3562,14 @@ def shown_vault(memory_base: Path) -> str:
     return key_digest(profile_key(memory_base))
 
 
+def _card_vault(memory_base: Path, found_key: str) -> str:
+    """``shown_vault``, or the name of the backup found when the disk cannot answer."""
+    try:
+        return shown_vault(memory_base)
+    except OSError:
+        return key_digest(found_key)
+
+
 def _backup_view(
     vault_root: Path | None, settings: Settings, lang: str, *, folder_gone: bool = False
 ) -> dict[str, Any]:
@@ -3522,7 +3609,7 @@ def _backup_view(
             look = None if ahead is None else ahead(deadline)
             view.update(_destination_view(key, profile, status, look))
             view.update(_reminder_view(profile, health.state, status.late, view["away"]))
-            view["reminder"]["vault"] = shown_vault(settings.memory_root or vault_root)
+            view["reminder"]["vault"] = _card_vault(settings.memory_root or vault_root, key)
             view["last_copy"] = last_copy
             view["new_destination"] = _nothing_in_destination(profile)
             # Records alone never show that the folder holds a file.
@@ -3706,16 +3793,15 @@ def _sends_light(key: str, profile: BackupProfile) -> bool:
 
 
 def _unaccepted(profile: BackupProfile) -> bool:
-    """Whether the folder is one the panel knows as synced and nobody accepted.
+    """Whether the folder is synced, as stored or as the panel knows it, and not accepted.
 
-    The command takes some of those for ordinary folders, so its runner would send.
+    The runner refuses one stored as synced. It would send to one that only the panel
+    knows, since the command takes some of those for ordinary folders. No disk is read.
     """
-    folder = Path(profile.destination)
-    return (
-        counts_as_synced(folder, declared_local=profile.declared_local)
-        and not (profile.synced or is_synced(folder))
-        and not profile.cleartext_acknowledged
+    synced = profile.synced or counts_as_synced(
+        Path(profile.destination), declared_local=profile.declared_local
     )
+    return synced and not profile.cleartext_acknowledged
 
 
 def _destination_view(
@@ -3892,6 +3978,14 @@ async def run_companion_backup(
     except BackupError as exc:
         parts = [_message(exc.key, exc.params)]
         parts += [_message(notice.key, notice.params) for notice in exc.notices]
+        if exc.key == "backup.error.acknowledge_required":
+            # Only the run could tell: answered like the refusal made before a run.
+            raise CompanionRefusalError(
+                " ".join(parts),
+                code="acknowledge_required",
+                path=str(exc.params["path"]),
+                http_status=HTTPStatus.CONFLICT,
+            ) from exc
         raise ValueError(" ".join(parts)) from exc
     except OSError as exc:
         detail = strip_prefix_from_error(exc)
@@ -5151,7 +5245,7 @@ async def run_companion_mcp_setup(
         write_roots = [
             path
             for path in write_roots
-            if any(is_within(path, root) for root in active_policy.allowed_write_roots)
+            if any(is_surely_within(path, root) for root in active_policy.allowed_write_roots)
         ]
     durability = _companion_durability(profile_snap.profile, active_policy)
     tool_profile: str | None

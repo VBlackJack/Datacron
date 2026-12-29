@@ -2923,7 +2923,7 @@
       "folder_emptied": "{path} est vide depuis l'archive du {date} ({files} fichier(s)).",
       "folder_dropped": "Ne fait plus partie des dossiers d'écriture ou de runbooks de cette sauvegarde : {path}",
       "client_config_unreadable": "{count} configuration(s) de client illisible(s) : vérifiez qu'aucun dossier d'écriture ne manque dans l'archive.",
-      "write_folder_outside": "Dossier d'écriture hors des deux vaults, non archivé : {path}",
+      "write_folder_outside": "Dossier hors des deux vaults, non archivé : {path}",
       "corrupt_history": "Une version précédente endommagée a été laissée de côté : {name}. Lancez 'datacron scrub'.",
       "pending_operation": "Une écriture est en attente ou bloquée. L'archive la contient telle quelle et ne remplace jamais une archive complète ; les {count} plus récentes de ce genre sont conservées, et davantage à la destination tant qu'aucune archive complète plus récente n'existe. Lancez 'datacron ops inspect'.",
       "export_synced": "{path} est un dossier synchronisé : cette archive n'est pas chiffrée et contient les versions précédentes des notes.",

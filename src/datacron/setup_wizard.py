@@ -71,12 +71,17 @@ from datacron.core.paths import (
     LINK_REPARSE_TAGS,
     effective_extra_read_vaults,
     is_link_stat,
-    is_within,
     sidecar_index_db,
     sidecar_index_dir,
     sidecar_vault_config,
 )
-from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
+from datacron.core.policy import (
+    EnterprisePolicy,
+    SystemPolicyError,
+    is_surely_within,
+    load_system_policy,
+    resolve_or_keep_spelling,
+)
 from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
 from datacron.core.vault import build_configured_reader, has_pending_batch_receipt
 from datacron.i18n import DEFAULT_LOCALE, t
@@ -1039,7 +1044,8 @@ def _bootstrap_setup_vaults(
 
 def _enforce_setup_write_roots(plan: SetupPlan, allowed_roots: tuple[Path, ...]) -> SetupPlan:
     if plan.runbook_vault_path is not None and not any(
-        is_within(plan.runbook_vault_path.expanduser().resolve(), root) for root in allowed_roots
+        is_surely_within(plan.runbook_vault_path.expanduser().resolve(), root)
+        for root in allowed_roots
     ):
         raise ValueError(t("cli.setup.runbook_outside_allowed_write_roots", locale=plan.locale))
     resolved_vault = plan.vault_path.expanduser().resolve()
@@ -1055,7 +1061,7 @@ def _enforce_setup_write_roots(plan: SetupPlan, allowed_roots: tuple[Path, ...])
         resolved_candidates = [candidate.expanduser().resolve() for candidate in plan.write_paths]
         if resolved_candidates != default_roots:
             for resolved in resolved_candidates:
-                if not any(is_within(resolved, root) for root in allowed_roots):
+                if not any(is_surely_within(resolved, root) for root in allowed_roots):
                     raise ValueError(
                         t(
                             "cli.setup.write_path_outside_allowed_roots",
@@ -1067,7 +1073,7 @@ def _enforce_setup_write_roots(plan: SetupPlan, allowed_roots: tuple[Path, ...])
         allowed_selected = [
             path
             for path in resolved_candidates
-            if any(is_within(path, root) for root in allowed_roots)
+            if any(is_surely_within(path, root) for root in allowed_roots)
         ]
         if not allowed_selected:
             raise ValueError(
@@ -1077,7 +1083,9 @@ def _enforce_setup_write_roots(plan: SetupPlan, allowed_roots: tuple[Path, ...])
     if not plan.enable_write:
         return plan
     allowed_defaults = [
-        path for path in default_roots if any(is_within(path, root) for root in allowed_roots)
+        path
+        for path in default_roots
+        if any(is_surely_within(path, root) for root in allowed_roots)
     ]
     if not allowed_defaults:
         raise ValueError(t("cli.setup.defaults_outside_allowed_write_roots", locale=plan.locale))
@@ -1231,7 +1239,8 @@ def folders_to_create(plan: SetupPlan) -> list[tuple[str, Path]]:
     disappeared is named instead of recreated empty without a word.
     """
     try:
-        plan = _inherit_memory_vault(plan, [])
+        # A memory folder on a locked disk is named by the entry but cannot be looked at.
+        return _missing_folders(_inherit_memory_vault(plan, []))
     except (SystemPolicyError, ValueError, OSError) as exc:
         _LOGGER.warning("cli.setup could not read the memory vault in use: %s", exc)
     return _missing_folders(plan)
@@ -2035,7 +2044,10 @@ def _parts_below(path: Path, root: Path) -> tuple[str, ...] | None:
     prefix, an administrative share, a short 8.3 name or a differently cased path still match. An
     ``OSError`` is left to the caller, which must not treat it as a pass.
     """
-    path_key, root_key = _path_key(path), _path_key(root)
+    # Strict: a lexical match on a locked disk could turn a block into a pass.
+    path_key, root_key = (
+        Path(os.path.normcase(str(item.expanduser().resolve()))) for item in (path, root)
+    )
     if path_key.is_relative_to(root_key):
         return path_key.relative_to(root_key).parts
     if not root.exists():
@@ -2717,8 +2729,11 @@ def _write_entries(
 
 
 def _path_key(path: Path) -> Path:
-    """Return ``path`` resolved and case-folded the way the platform compares paths."""
-    return Path(os.path.normcase(str(path.expanduser().resolve(strict=False))))
+    """Return ``path`` resolved and case-folded the way the platform compares paths.
+
+    A folder whose disk cannot answer is compared by its spelling.
+    """
+    return Path(os.path.normcase(str(resolve_or_keep_spelling(path.expanduser()))))
 
 
 def _relocated_write_paths(
@@ -2735,8 +2750,8 @@ def _relocated_write_paths(
     included, stays verbatim. The result is deduplicated in order and a second pass
     over it changes nothing.
     """
-    vault = vault_root.expanduser().resolve(strict=False)
-    memory = memory_root.expanduser().resolve(strict=False)
+    vault = resolve_or_keep_spelling(vault_root.expanduser())
+    memory = resolve_or_keep_spelling(memory_root.expanduser())
     moved_roots = [(vault / name, memory / name) for name in MEMORY_ROOT_SUBFOLDERS]
     relocated: list[str] = []
     for text in paths:
@@ -2744,7 +2759,7 @@ def _relocated_write_paths(
         if not candidate.is_absolute():
             relocated.append(text)
             continue
-        resolved = candidate.resolve(strict=False)
+        resolved = resolve_or_keep_spelling(candidate)
         resolved_key = _path_key(resolved)
         moved = next(
             ((old, new) for old, new in moved_roots if resolved_key.is_relative_to(_path_key(old))),
@@ -2827,7 +2842,7 @@ def _write_paths_within_policy(
     for text in paths:
         candidate = Path(text).expanduser()
         if candidate.is_absolute() and any(
-            is_within(candidate.resolve(), root) for root in policy.allowed_write_roots
+            is_surely_within(candidate, root) for root in policy.allowed_write_roots
         ):
             kept.append(text)
             continue
@@ -2925,9 +2940,9 @@ def _topology_refusal(env: Mapping[str, object], *, locale: str) -> str | None:
     vault = _entry_absolute_path(env, _ENV_VAULT_ROOT)
     if vault is None:
         return None
-    vault = vault.resolve()
+    vault = resolve_or_keep_spelling(vault)
     memory = _entry_absolute_path(env, _ENV_MEMORY_ROOT)
-    memory = None if memory is None else memory.resolve()
+    memory = None if memory is None else resolve_or_keep_spelling(memory)
     try:
         validate_root_topology(vault, memory, {})
     except RootTopologyError:
@@ -2983,7 +2998,7 @@ def _entry_memory_root(env: Mapping[str, object], vault_root: Path) -> Path | No
     value = env.get(_ENV_MEMORY_ROOT)
     if not isinstance(value, str) or not value.strip():
         return None
-    memory_root = Path(value.strip()).expanduser().resolve()
+    memory_root = resolve_or_keep_spelling(Path(value.strip()).expanduser())
     return None if _path_key(memory_root) == _path_key(vault_root) else memory_root
 
 

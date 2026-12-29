@@ -189,6 +189,10 @@ vérifie le vault du serveur). Un serveur ne démarre jamais un ensemble de doma
 politique système verrouillée : un domaine dont la racine est hors de `allowed_write_roots` est
 écarté seul, avec un avertissement, et les autres domaines restent disponibles.
 
+Un disque verrouillé n'entre pas dans ce cas : quand le dossier du vault runbooks ou d'un seul
+domaine est illisible, le serveur démarre sans `runbook_capture`, pour tous les domaines, et n'écrit
+rien dans un autre dossier. Redémarre l'assistant une fois le disque revenu.
+
 ### Un écrivain par domaine
 
 Chaque domaine a son propre écrivain, confiné à la racine du domaine, avec les verrous, le

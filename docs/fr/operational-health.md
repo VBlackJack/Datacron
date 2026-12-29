@@ -80,6 +80,25 @@ préserve les preuves pour une récupération manuelle ; ne force ni ne mets en 
 membre. Redémarre Datacron, relance `datacron ops inspect`, puis réconcilie ou réindexe et vérifie
 `get_health` avant de reprendre les écritures.
 
+### Une note changée hors de Datacron pendant une écriture
+
+Quand une écriture a été interrompue et qu'un autre programme a ensuite changé la note, Datacron ne
+choisit pas entre les deux textes : chaque écriture répond `recovery_required`, et `datacron ops
+inspect --vault CHEMIN` nomme la note, son `operation_id` et le hash actuel du fichier. Si
+ta mémoire est dans un vault séparé, ajoute `--memory-vault CHEMIN` aux deux commandes : sans cela,
+la réponse peut être que rien n'est bloqué. Pour chaque choix disponible, `inspect` affiche aussi la
+commande complète, prête à copier. Choisis :
+
+- `adopt-disk` garde la note telle qu'elle est maintenant sur le disque ;
+- `restore-before` remet le texte d'avant l'écriture interrompue. Le texte actuel va dans
+  l'historique.
+
+```powershell
+datacron ops repair --vault CHEMIN --operation-id ID --action adopt-disk --expected-disk-hash HASH --confirm ID
+```
+
+Relance ensuite `datacron ops inspect` : il liste ce qui bloque encore.
+
 ### Entrées inattendues dans les répertoires de reprise
 
 La reprise lit `.datacron/oplog/pending` et les répertoires `pending` et `stage` des batchs

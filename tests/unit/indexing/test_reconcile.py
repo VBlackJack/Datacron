@@ -434,13 +434,16 @@ async def test_pre_pass_keeps_a_bounded_number_of_notes_alive(
     # A Note holds a dict, so it is not hashable; track liveness by object identity.
     alive: weakref.WeakValueDictionary[int, Note] = weakref.WeakValueDictionary()
     peak = 0
+    bound = 8
     original = reader.read_note
 
     async def tracking(path: Path) -> Note:
         nonlocal peak
         note = await original(path)
         alive[id(note)] = note
-        gc.collect()
+        # A full collection is slow and can only lower a count, so settle only one over the bound.
+        if len(alive) > bound:
+            gc.collect()
         peak = max(peak, len(alive))
         return note
 
@@ -449,7 +452,7 @@ async def test_pre_pass_keeps_a_bounded_number_of_notes_alive(
     stats = await reconcile(store, reader, chunker, mtime_gate=False)
 
     assert stats["reindexed_notes"] == note_count
-    assert peak <= 8, f"{peak} of {note_count} Note objects were alive at once"
+    assert peak <= bound, f"{peak} of {note_count} Note objects were alive at once"
 
 
 def _write_vault(vault: Path, note_count: int) -> None:

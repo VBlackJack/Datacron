@@ -77,7 +77,9 @@ _CONFIGURATION_KEY: Final[str] = "backup.error.configuration"
 _UNEXPECTED_KEY: Final[str] = "backup.error.unexpected"
 _ADVICE_KEY: Final[str] = "backup.advice.run_again"
 # Refusals that running again cannot lift: their sentence already says what to do.
-_NO_RETRY_KEYS: Final[frozenset[str]] = frozenset({"backup.error.scope_not_acknowledged"})
+_NO_RETRY_KEYS: Final[frozenset[str]] = frozenset(
+    {"backup.error.acknowledge_required", "backup.error.scope_not_acknowledged"}
+)
 # What lifts a refusal: a yes for the folder, another folder, or simply another run.
 WayOut = Literal["accept", "destination", "retry"]
 _ACCEPT_KEYS: Final[frozenset[str]] = frozenset(

@@ -61,6 +61,7 @@ from datacron.core.config import (
     OrganizationConfig,
     OrganizationRule,
 )
+from datacron.core.durability import RecoveryRequiredError, VaultLockBusyError
 from datacron.core.operation_log import OperationLogError, OperationRecord
 from datacron.core.paths import (
     PathConfinementError,
@@ -641,7 +642,12 @@ async def _remember_impl(
         return receipt
     except ReplayedWriteError:
         raise
-    except (EssentialRefusalError, WriteConflictError) as exc:
+    except (
+        EssentialRefusalError,
+        WriteConflictError,
+        RecoveryRequiredError,
+        VaultLockBusyError,
+    ) as exc:
         return _error_response(_TOOL_REMEMBER, exc, started)
     except Exception:
         return _internal_error_response(_TOOL_REMEMBER, started)

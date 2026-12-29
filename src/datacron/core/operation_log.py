@@ -70,8 +70,15 @@ _TORN_TAIL_BACKUP_INFIX: Final[str] = ".torn-"
 """Joins the journal name to the timestamp of a torn fragment saved beside it."""
 _TORN_TAIL_BACKUP_STAMP: Final[str] = "%Y%m%dT%H%M%S%fZ"
 _PENDING_TEMP_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\..+\.json\.[0-9a-f]{32}\.tmp$")
-_REQUEST_KEY_MARKER: Final[bytes] = b'"request_key_hash"'
-_REQUEST_KEY_PATTERN: Final[re.Pattern[bytes]] = re.compile(b'"request_key_hash":"([0-9a-f]{64})"')
+_CLOSED_REQUEST_KEY_PARAMETER: Final[str] = "original_request_key_hash"
+"""Request key of a write an ``adopt-disk`` repair closed."""
+_REQUEST_KEY_PARAMETERS: Final[tuple[str, ...]] = (
+    "request_key_hash",
+    _CLOSED_REQUEST_KEY_PARAMETER,
+)
+# Both names end alike, so one marker and one pattern index them in the same pass.
+_REQUEST_KEY_MARKER: Final[bytes] = b'request_key_hash"'
+_REQUEST_KEY_PATTERN: Final[re.Pattern[bytes]] = re.compile(b'request_key_hash":"([0-9a-f]{64})"')
 _REQUEST_KEY_PREFIX_CHARS: Final[int] = 16
 """Hex characters of a request key kept in the in-memory prefilter.
 
@@ -656,7 +663,13 @@ class OperationJournal:
             # just failed, raised again, and was swallowed. The journal was then
             # left ending mid-line, which every later append, every recovery scan
             # and every read refuse, with no repair path.
-            with operations_path.open("ab", buffering=0) as stream:
+            # Only the opening is retried: another program may hold the journal for
+            # a moment, and the write below has its own rollback.
+            with with_windows_retry(
+                lambda: operations_path.open("ab", buffering=0),
+                path=operations_path,
+                action="journal append open",
+            ) as stream:
                 previous_size = stream.seek(0, os.SEEK_END)
                 try:
                     _write_all(stream, line)
@@ -956,6 +969,20 @@ class OperationJournal:
                 match = record
         return match
 
+    def request_closed_by_repair(self, key_hash: str) -> bool:
+        """Report whether a repair closed the write that carried this request key."""
+        operations_path = self._guard_operations_path()
+        if not operations_path.is_file():
+            return False
+        self._ensure_tail_state()
+        operations_path = self._guard_operations_path()
+        if not self._request_key_may_exist(operations_path, key_hash):
+            return False
+        return any(
+            record.parameters.get(_CLOSED_REQUEST_KEY_PARAMETER) == key_hash
+            for _offset, record in _iter_verified_records_reverse(operations_path)
+        )
+
     def _request_key_may_exist(self, operations_path: Path, key_hash: str) -> bool:
         """Report whether the journal may hold a record carrying this request key.
 
@@ -990,7 +1017,9 @@ class OperationJournal:
         known = self._request_keys
         if known is None:  # pragma: no cover - set by the only caller
             return
-        with operations_path.open("rb") as stream:
+        with with_windows_retry(
+            lambda: operations_path.open("rb"), path=operations_path, action="journal key open"
+        ) as stream:
             stream.seek(self._request_keys_end)
             appended = stream.read(size - self._request_keys_end)
         # A reader can see the journal between the write and its newline, so the
@@ -1008,9 +1037,11 @@ class OperationJournal:
             # skipped, because a key missed here reads as a first use and would
             # let a retry write a second time.
             payload = _strict_json_loads(line.decode("ascii", errors="strict"))
-            record_key = OperationRecord.from_dict(payload).parameters.get("request_key_hash")
-            if isinstance(record_key, str):
-                known.add(_request_key_prefix(record_key))
+            parameters = OperationRecord.from_dict(payload).parameters
+            for name in _REQUEST_KEY_PARAMETERS:
+                record_key = parameters.get(name)
+                if isinstance(record_key, str):
+                    known.add(_request_key_prefix(record_key))
         self._request_keys_end += consumed
 
     def has_record(self, operation_id: str) -> bool:
@@ -1362,7 +1393,7 @@ def _iter_records_reverse(path: Path) -> Iterator[tuple[int, OperationRecord]]:
 def _open_journal_for_reverse_read(path: Path) -> Iterator[tuple[BinaryIO, int]]:
     """Open the journal for a backwards scan, refusing a tail that is not a line."""
     try:
-        stream = path.open("rb")
+        stream = with_windows_retry(lambda: path.open("rb"), path=path, action="journal scan open")
     except OSError as exc:
         raise OperationLogError("failed to read the operation log") from exc
     try:
@@ -1442,7 +1473,9 @@ def _read_tail_records(path: Path) -> list[tuple[OperationRecord, bytes]]:
     if not path.is_file():
         return []
     try:
-        with path.open("rb") as stream:
+        with with_windows_retry(
+            lambda: path.open("rb"), path=path, action="journal tail open"
+        ) as stream:
             stream.seek(0, os.SEEK_END)
             end = stream.tell()
             if end == 0:

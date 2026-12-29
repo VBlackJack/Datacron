@@ -29,6 +29,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import logging
+import os
 import queue
 import sys
 import threading
@@ -38,6 +39,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from datacron.core.config import (
+    DEFAULT_LOG_DIR,
     DEFAULT_LOG_RETENTION_DAYS,
     LOG_DATE_FORMAT,
     LOG_FILENAME_PATTERN,
@@ -50,6 +52,9 @@ from datacron.core.security import REDACTION_TIMEOUT_WITHHELD, SecretRedactor
 __all__ = ["configure_logging", "get_logger", "shutdown_logging"]
 
 _ROOT_LOGGER_NAME: Final[str] = "datacron"
+_LOG_DIR_VARIABLE: Final[str] = "DATACRON_LOG_DIR"
+_PRIVATE_FOLDER_MODE: Final[int] = 0o700
+_SHARED_FOLDER_MODE: Final[int] = 0o777
 _setup_lock = threading.Lock()
 _listener: QueueListener | None = None
 _log_queue: queue.Queue[logging.LogRecord] | None = None
@@ -128,8 +133,12 @@ class _DailyFileHandler(logging.FileHandler):
 def _build_file_handler(
     log_dir: Path,
     redactor: SecretRedactor | None,
+    *,
+    private: bool = False,
 ) -> logging.FileHandler:
-    log_dir.mkdir(parents=True, exist_ok=True)
+    # The mode reaches only the folder itself, and only when this call creates it.
+    mode = _PRIVATE_FOLDER_MODE if private else _SHARED_FOLDER_MODE
+    log_dir.mkdir(mode=mode, parents=True, exist_ok=True)
     handler = _DailyFileHandler(log_dir)
     handler.setFormatter(_RedactingFormatter(redactor))
     handler.setLevel(logging.DEBUG)
@@ -141,6 +150,20 @@ def _build_stderr_handler(redactor: SecretRedactor | None) -> logging.StreamHand
     handler.setFormatter(_RedactingFormatter(redactor))
     handler.setLevel(logging.WARNING)
     return handler
+
+
+def _is_private_log_dir(log_dir: Path) -> bool:
+    """Whether Datacron chose ``log_dir``, whose daily files name the notes written.
+
+    A folder named by the person may be read by a collector under another account.
+    Windows is left out: the profile is already closed, and Python 3.13 would turn
+    the mode into rights of its own.
+    """
+    return (
+        sys.platform != "win32"
+        and log_dir == DEFAULT_LOG_DIR
+        and not os.environ.get(_LOG_DIR_VARIABLE)
+    )
 
 
 def configure_logging(settings: Settings | None = None) -> None:
@@ -160,7 +183,9 @@ def configure_logging(settings: Settings | None = None) -> None:
         )
 
         log_queue: queue.Queue[logging.LogRecord] = queue.Queue(-1)
-        file_handler = _build_file_handler(resolved.log_dir, redactor)
+        file_handler = _build_file_handler(
+            resolved.log_dir, redactor, private=_is_private_log_dir(resolved.log_dir)
+        )
         stderr_handler = _build_stderr_handler(redactor)
 
         listener = QueueListener(

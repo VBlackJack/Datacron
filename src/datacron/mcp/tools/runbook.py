@@ -51,6 +51,8 @@ from datacron.core.config import (
 from datacron.core.durability import (
     DurabilityUnavailableError,
     ReadOnlyModeError,
+    RecoveryRequiredError,
+    VaultLockBusyError,
     read_bytes_with_windows_retry,
 )
 from datacron.core.frontmatter import (
@@ -661,6 +663,10 @@ async def _runbook_capture_impl(
             "runbook_created": not location.exists and action != ACTION_SKIPPED,
             "scaffold": [rel_path for rel_path, _content in scaffold],
         }
+        if action == ACTION_SKIPPED and not dry_run:
+            # A retry under another key, or none, finds its entry on disk while the
+            # write that put it there may still be unfinished.
+            await writer.settle_pending_path(target_file.rel_path)
         if dry_run or action == ACTION_SKIPPED:
             plan.update(dry_run=dry_run, written=False)
             _audit(RUNBOOK_TOOL_NAME, started, rel_path=target_file.rel_path, action=action)
@@ -675,6 +681,8 @@ async def _runbook_capture_impl(
         FrontmatterError,
         SectionStructureError,
         ValueError,
+        RecoveryRequiredError,
+        VaultLockBusyError,
     ) as exc:
         return _error_response(RUNBOOK_TOOL_NAME, exc, started)
     except Exception:

@@ -171,33 +171,36 @@ journal est retenue. Un texte dont l'analyse a dépassé le délai reste retenu 
 jusqu'à cinq minutes (durée de vie fixe), puis le motif est de nouveau exécuté sur lui. Les
 motifs intégrés sont en temps linéaire et continuent d'utiliser `re`.
 
-Lorsque `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans
-`policy.yaml`), les écritures courantes journalisées ou non, `apply_organization_manifest`,
-`runbook_capture` (y compris son paramètre `source`) et `revert_note` inspectent le contenu cible, et passent toutes par la même
+Lorsque `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans `policy.yaml`), les
+écritures courantes journalisées ou non, `apply_organization_manifest`, `runbook_capture` (y compris
+son paramètre `source`) et `revert_note` inspectent le contenu cible, et passent toutes par la même
 garde avant commit. Une écriture est refusée avec `SecretWriteBlockedError` lorsque la note
 résultante contient un identifiant à haute confiance que la note ne contenait pas déjà. La garde
-compare les identifiants trouvés dans toute la note avant et après l'écriture : assembler un
-secret en plusieurs écritures est donc refusé, y compris par suppression (retirer une ligne qui
-cassait un bloc PEM ou séparait un libellé de sa valeur). Un secret déjà présent dans une note ne
-bloque pas les écritures suivantes, et une restauration qui rétablit une révision contenant un
-secret absent de la note courante est refusée. Les charges utiles de manifeste d'organisation sont
-vérifiées en entier, faute de contenu précédent. Types détectés : formats de jetons connus,
-identifiants `Authorization`/Bearer/Basic, mots de passe dans une URL, identifiants `AccountKey=`
-et webhooks, clés privées PEM, affectations libellées avec une valeur d'allure secrète
-(`password: ...`, `DB_PASSWORD=...`, y compris une valeur sur la ligne suivante ou dans un
-scalaire de bloc YAML à toute profondeur) et motifs personnalisés. Les valeurs fictives
-(`<token>`, `${VAR}`, `{{ var }}`, `%VAR%`, `%(name)s`, `YOUR_TOKEN_HERE`, `your-token-here`,
-`[REDACTED]`) et les libellés de prose ("The token is stored in Vault", `password: documentation`)
-sont ignorés : une valeur composée de lettres seules ne compte qu'en forme d'affectation ou de
-variable d'environnement (`password=...`, `DB_PASSWORD: ...`), et un jeton Bearer ou Basic doit
-contenir un chiffre ou un symbole, ou une valeur Basic qui se décode en `user:password`. La forme
-à tiret `password-Xk9mP2vL8q` n'est pas détectée à l'écriture, car elle ne se distingue
-pas de la prose comme `password-reset`. Les lectures temporelles
-(`get_note(as_of=...)`) conservent les mêmes garanties de rédaction, confinement et sandbox
-que les lectures courantes. Les opérateurs peuvent aussi auditer les notes admises en
-lecture seule avec `datacron scan-secrets --format text|json|sarif` (ou exporter un cliché
-pseudonymisé via `datacron doctor --support-bundle <fichier.json>`, qui hache les chemins,
-nettoie les racines locales et passe la sortie par `SecretRedactor`).
+compare les identifiants trouvés dans toute la note avant et après l'écriture : assembler un secret
+en plusieurs écritures est donc refusé, y compris par suppression (retirer une ligne qui cassait un
+bloc PEM ou séparait un libellé de sa valeur). Un secret déjà présent dans une note ne bloque pas
+les écritures suivantes, et une restauration qui rétablit une révision contenant un secret absent de
+la note courante est refusée. Dans un manifeste d'organisation, les notes sont vérifiées en entier,
+faute de contenu précédent, et `.datacron/VAULT.yaml` est comparé au fichier actuel : un secret qui
+s'y trouve déjà ne bloque pas un autre changement. `mode="validate"` refuse ce que `mode="apply"`
+refuserait. La garde couvre les notes et les manifestes, pas les réglages qu'une personne écrit avec
+`datacron config set`, `glossary import` ou le Companion. Types détectés : formats de jetons connus,
+identifiants `Authorization`/Bearer/Basic, mots de passe dans une URL, identifiants `AccountKey=` et
+webhooks, clés privées PEM, affectations libellées avec une valeur d'allure secrète
+(`password: ...`, `DB_PASSWORD=...`, y compris une valeur sur la ligne suivante ou dans un scalaire
+de bloc YAML à toute profondeur) et motifs personnalisés. Les valeurs fictives (`<token>`, `${VAR}`,
+`{{ var }}`, `%VAR%`, `%(name)s`, `YOUR_TOKEN_HERE`, `your-token-here`, `[REDACTED]`) et les
+libellés de prose ("The token is stored in Vault", `password: documentation`) sont ignorés : une
+valeur composée de lettres seules ne compte qu'en forme d'affectation ou de variable d'environnement
+(`password=...`, `DB_PASSWORD: ...`), et un jeton Bearer ou Basic doit contenir un chiffre ou un
+symbole, ou une valeur Basic qui se décode en `user:password`. La forme à tiret
+`password-Xk9mP2vL8q` n'est pas détectée à l'écriture, car elle ne se distingue pas de la prose
+comme `password-reset`. Les lectures temporelles (`get_note(as_of=...)`) conservent les mêmes
+garanties de rédaction, confinement et sandbox que les lectures courantes. Les opérateurs peuvent
+aussi auditer les notes admises en lecture seule avec
+`datacron scan-secrets --format text|json|sarif` (ou exporter un cliché pseudonymisé via
+`datacron doctor --support-bundle <fichier.json>`, qui hache les chemins, nettoie les racines
+locales et passe la sortie par `SecretRedactor`).
 
 Exemple :
 

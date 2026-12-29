@@ -1512,6 +1512,7 @@ def _validate_config_precondition(
     set[str],
     dict[str, object] | None,
     VaultConfig,
+    bytes,
 ]:
     live_path = _resolve_scoped_path(
         vault_root,
@@ -1531,7 +1532,7 @@ def _validate_config_precondition(
             live_config,
             organization_scope,
         )
-        return None, None, before_sha256, {organization_scope}, None, live_config
+        return None, None, before_sha256, {organization_scope}, None, live_config, live_bytes
     if config.expected_sha256 != before_sha256:
         raise OrganizationManifestError(
             "source_hash_mismatch",
@@ -1556,7 +1557,15 @@ def _validate_config_precondition(
         "kind": "config_replace_exact",
         "target": config.target,
     }
-    return live_path, payload, before_sha256, {organization_scope}, precondition, target_config
+    return (
+        live_path,
+        payload,
+        before_sha256,
+        {organization_scope},
+        precondition,
+        target_config,
+        live_bytes,
+    )
 
 
 def _validate_organization_topology(
@@ -1788,6 +1797,7 @@ def _validate_organization_bundle(
         scope_rel_paths,
         config_precondition,
         target_config,
+        config_before_bytes,
     ) = _validate_config_precondition(bundle, vault_root=resolved_vault, scope=scope)
     if config_precondition is not None:
         preconditions.append(config_precondition)
@@ -1990,6 +2000,7 @@ def _validate_organization_bundle(
         scope_note_count=len(scope_notes),
         scope_digest=sha256_bytes(canonical_json_bytes(scope_document)),
         identity_sidecar_case_canonicalizations=case_canonicalizations,
+        config_before_bytes=config_before_bytes,
     )
 
 

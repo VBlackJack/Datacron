@@ -47,6 +47,9 @@ async def journal_replay(
     if request is None:
         return None
     record = await writer.latest_record_for_request(request.key_hash)
+    if record is None and await writer.settle_pending_request(request.key_hash):
+        # The first call replaced the note and stopped before its journal record.
+        record = await writer.latest_record_for_request(request.key_hash)
     if record is None:
         return None
     if record.parameters.get(_REQUEST_FINGERPRINT_PARAMETER) != request.fingerprint:

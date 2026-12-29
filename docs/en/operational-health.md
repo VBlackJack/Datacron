@@ -73,6 +73,25 @@ available, stop and preserve the evidence for manual recovery; never force or qu
 member. Restart Datacron, run `datacron ops inspect` again, then reconcile or reindex and verify
 `get_health` before resuming writes.
 
+### A note changed outside Datacron during a write
+
+When a write was interrupted and another program then changed the note, Datacron does not choose
+between the two texts: every write answers `recovery_required`, and `datacron ops inspect
+--vault PATH` names the note, its `operation_id` and the current hash of the file.
+If you have a separate memory vault, add `--memory-vault PATH` to both commands: without it, the
+answer can be that nothing is blocked. For each choice that is available, `inspect` also prints the
+full command, ready to copy. Choose one:
+
+- `adopt-disk` keeps the note as it is on the disk now;
+- `restore-before` puts back the text from before the interrupted write. The current text goes to
+  the history.
+
+```powershell
+datacron ops repair --vault PATH --operation-id ID --action adopt-disk --expected-disk-hash HASH --confirm ID
+```
+
+Run `datacron ops inspect` again afterwards: it lists what still blocks.
+
 ### Unexpected entries in recovery directories
 
 Recovery reads `.datacron/oplog/pending` and the organization batch `pending` and `stage`

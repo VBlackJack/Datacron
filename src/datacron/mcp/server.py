@@ -93,12 +93,15 @@ from datacron.core.paths import (
     assert_within_read_paths,
     effective_extra_read_vaults,
     effective_memory_root,
-    is_within,
     resolve_sidecar_root,
     sidecar_index_db,
     sidecar_vault_config,
 )
-from datacron.core.policy import load_system_policy
+from datacron.core.policy import (
+    env_names_an_unreadable_folder,
+    is_surely_within,
+    load_system_policy,
+)
 from datacron.core.protocols import (
     ASTChunker,
     FTS5Store,
@@ -157,6 +160,7 @@ INVALID_ARGUMENTS_MAX_PROBLEM_CHARS: Final[int] = 200
 INVALID_ARGUMENTS_MAX_NAME_CHARS: Final[int] = 64
 INVALID_ARGUMENTS_MAX_SCHEMA_CHARS: Final[int] = 600
 _SCHEMA_POINTER: Final[dict[str, str]] = {"see": "inputSchema"}
+_ENV_RUNBOOK_VAULT: Final[str] = "DATACRON_RUNBOOK_VAULT"
 SERVER_INSTRUCTIONS: Final[str] = PROTOCOL_BLOCK
 # Instructions of the essential tool profile. They name only the tools that profile
 # registers, and stay under ESSENTIAL_INSTRUCTIONS_MAX_CHARS.
@@ -721,6 +725,10 @@ def _build_runbook_writers(
         return {}
     extra_read_vaults = effective_extra_read_vaults(vault_root, settings=settings)
     try:
+        if env_names_an_unreadable_folder(_ENV_RUNBOOK_VAULT):
+            # The policy may have dropped it: entries must not go to the default folder.
+            _LOGGER.warning("runbook capture disabled: the runbook vault cannot be read")
+            return {}
         roots = resolve_runbook_domains(
             vault_root,
             runbook_vault,
@@ -728,8 +736,8 @@ def _build_runbook_writers(
             memory_root=memory_root,
             extra_read_vaults=extra_read_vaults,
         )
-    except RunbookScopeError as exc:
-        # A misconfigured runbook vault must not stop the server: the capture is
+    except (RunbookScopeError, OSError) as exc:
+        # A misconfigured or locked runbook vault must not stop the server: the capture is
         # simply not offered, and the reason is logged where an operator looks.
         _LOGGER.warning("runbook capture disabled: %s", exc)
         return {}
@@ -739,7 +747,8 @@ def _build_runbook_writers(
             active_policy is not None
             and active_policy.allowed_write_roots
             and not any(
-                is_within(root.path, allowed) for allowed in active_policy.allowed_write_roots
+                is_surely_within(root.path, allowed)
+                for allowed in active_policy.allowed_write_roots
             )
         ):
             _LOGGER.warning(

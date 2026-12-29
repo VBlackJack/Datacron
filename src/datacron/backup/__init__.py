@@ -18,11 +18,11 @@ from __future__ import annotations
 import os
 import shlex
 from collections.abc import Sequence
-from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
+from datacron.core.durability import make_private
 from datacron.core.paths import strip_extended_length_prefix, strip_prefix_from_text
 
 __all__ = [
@@ -45,7 +45,6 @@ def printable(text: str) -> str:
 _POWERSHELL_QUOTES: Final[str] = "'\u2018\u2019\u201a\u201b"
 # What a shell reads as something else than itself between double quotes.
 _UNSAFE_IN_DOUBLE_QUOTES: Final[frozenset[str]] = frozenset('"%!$`\u201c\u201d\u201e')
-_PRIVATE_FILE_MODE: Final[int] = 0o600
 
 
 def shows_as_is(text: str) -> bool:
@@ -76,13 +75,6 @@ def shell_quoted(folders: Sequence[Path | str], *, windows: bool | None = None) 
         return [powershell_quoted(v) if on_windows else shlex.quote(v) for v in values]
     # On Windows a final backslash would escape the closing quote.
     return [f'"{v}\\"' if on_windows and v.endswith("\\") else f'"{v}"' for v in values]
-
-
-def make_private(path: Path) -> None:
-    """Leave a file Datacron has just created to its owner; Windows keeps its own rights."""
-    # A disk that keeps no rights must not turn a finished write into a failure.
-    with suppress(OSError):
-        os.chmod(path, _PRIVATE_FILE_MODE)
 
 
 def _plain(value: object) -> object:

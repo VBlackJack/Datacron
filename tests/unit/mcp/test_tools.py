@@ -535,6 +535,12 @@ class _CountingVaultWriter:
     async def latest_record_for_request(self, key_hash: str) -> OperationRecord | None:
         return await self._delegate.latest_record_for_request(key_hash)
 
+    async def settle_pending_request(self, key_hash: str) -> bool:
+        return await self._delegate.settle_pending_request(key_hash)
+
+    async def settle_pending_path(self, rel_path: str) -> bool:
+        return await self._delegate.settle_pending_path(rel_path)
+
     async def latest_record_for_path(self, rel_path: str) -> OperationRecord | None:
         return await self._delegate.latest_record_for_path(rel_path)
 

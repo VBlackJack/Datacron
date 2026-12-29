@@ -496,6 +496,12 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
    On Windows, `import` refuses a target in which a folder name ends with a space or a dot, whether
    that folder exists or not: other programs would drop it and open the folder beside it.
 
+   **If the disk of your old notes is locked or failing**, the import still works. Afterwards, give
+   `--vault` to the other commands, and `--memory-vault` too if you have a separate memory vault. To
+   stop typing them, change the `DATACRON_` variables that name the old folders so that they name
+   the new ones. With `--client`, an extra read vault on that disk is left out: add it again once
+   the disk is back.
+
    An import that was killed (power cut, closed window) can leave a folder named `.dc-import-...`
    beside the target: you can delete it.
 
@@ -617,10 +623,10 @@ reused drive letter never receives a backup by mistake. To use a folder that los
 
 **If a program sends the folder to the internet, treat it as synced.** `configure` recognises:
 
-- **OneDrive** folders, and on a Mac the folders under `Library/CloudStorage` and
-  `Library/Mobile Documents`. They are always synced.
-- **Other drives, by the name of the folder**: Google Drive, Proton Drive, Dropbox (also
-  `Dropbox (Team)` or `Team Dropbox`), Nextcloud, iCloud Drive, pCloud Drive, kDrive.
+- **OneDrive** folders, also when a link leads to them. They are always synced.
+- **On a Mac**, the folders under `Library/CloudStorage` and `Library/Mobile Documents`.
+- **Other drives, by the name of the folder** or of the link you type: Google Drive, Proton Drive,
+  Dropbox (also `Dropbox (Team)` or `Team Dropbox`), Nextcloud, iCloud Drive, pCloud Drive, kDrive.
 
 It does not recognise a folder that was renamed, a network share, the drive letter that a cloud
 program adds, a folder named `My Drive` on its own, or, on a Mac, Desktop and Documents when iCloud
@@ -646,6 +652,18 @@ of these:
   `configure` with `--synced`;
 - it stays on this computer: run `configure` with `--not-synced`, with the same `--vault` and
   `--memory-vault` options as before.
+
+**If your backups already go to a OneDrive folder that Datacron took for an ordinary one**, because
+the OneDrive of this computer is a link to a folder with another name, the next backup makes a
+complete copy on this computer, sends nothing, and ends with an error: the folder is synced and the
+archives are not encrypted. On the card, click **See what would be sent**, or run `configure` with
+`--acknowledge-cleartext`. The complete archives already sent stay there, and can be read there,
+until later backups replace them. To remove them sooner, delete them, then empty the recycle bin of
+the online account.
+
+**If you chose your backup folder through a link that has the name of another drive**, such as
+`Dropbox`, before this version, Datacron cannot see it now: it kept only the folder behind the link.
+If that folder is sent to the internet, run `configure` again with `--synced`.
 
 The archives of a regular backup are not encrypted, and people who administer the account that holds the folder can read
 them. `configure` says so once and asks for confirmation, or takes `--acknowledge-cleartext`. It

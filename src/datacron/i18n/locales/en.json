@@ -2923,7 +2923,7 @@
       "folder_emptied": "{path} has been empty since the archive of {date} ({files} file(s)).",
       "folder_dropped": "No longer one of the write or runbook folders of this backup: {path}",
       "client_config_unreadable": "{count} client configuration(s) could not be read: check that no write folder is missing from the archive.",
-      "write_folder_outside": "Write folder outside both vaults, not archived: {path}",
+      "write_folder_outside": "Folder outside both vaults, not archived: {path}",
       "corrupt_history": "A damaged previous version was left out: {name}. Run 'datacron scrub'.",
       "pending_operation": "A write operation is pending or blocked. The archive holds it as is and never replaces a complete one; the newest {count} such archives are kept, and more at the destination while no newer complete one exists. Run 'datacron ops inspect'.",
       "export_synced": "{path} is a synced folder: this archive is not encrypted and includes the previous versions of notes.",

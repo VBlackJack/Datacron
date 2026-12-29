@@ -556,6 +556,8 @@ class ValidatedOrganizationBundle:
     scope_note_count: int
     scope_digest: str
     identity_sidecar_case_canonicalizations: tuple[IdentitySidecarCaseCanonicalization, ...] = ()
+    config_before_bytes: bytes | None = None
+    """The ``VAULT.yaml`` bytes ``config_before_sha256`` was computed from."""
 
     @property
     def identity_sidecar_case_canonicalization_count(self) -> int:
