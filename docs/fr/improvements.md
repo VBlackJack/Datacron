@@ -246,4 +246,6 @@ La migration de la colonne de contexte consigne désormais son nombre de lignes 
 `pytest-xdist` fait partie des dépendances de développement :
 `uv run --frozen --extra dev pytest -n auto` exécute la suite en parallèle avec un répertoire
 temporaire par worker. Deux sessions pytest lancées à la main dans le même dépôt partagent
-toujours la racine temporaire par défaut et ne doivent pas se chevaucher.
+toujours la racine temporaire par défaut et ne doivent pas se chevaucher. La CI exécute
+aussi la suite en parallèle, et garde chaque fichier de test sur un seul processus
+(`--dist=loadfile`).

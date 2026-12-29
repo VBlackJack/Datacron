@@ -23,6 +23,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -571,3 +572,124 @@ def test_one_ci_leg_runs_the_executable_stack_tests_with_pyinstaller() -> None:
     for matrix in (scope._FULL_MATRIX, scope._VERSION_MATRIX, scope._DOC_MATRIX):
         assert "ubuntu-latest" in matrix["os"]
         assert "3.12" in matrix["python-version"]
+
+
+_FULL_SUITE_STEP = "Full regression suite with coverage"
+_GATE_STEP = "Blocking invariant gate"
+_FORBIDDEN_ADDOPTS = (
+    "-m",
+    "-k",
+    "--ignore",
+    "--deselect",
+    "-n",
+    "--dist",
+    "-x",
+    "--maxfail",
+    "--no-cov",
+)
+
+
+def test_ci_runs_the_whole_suite_once_beside_the_static_gate() -> None:
+    """The gate leaves out the marked tests only because an unfiltered suite follows."""
+    job = _workflow("ci.yml")["jobs"]["lint-type-test"]
+    steps = job["steps"]
+    names = [step.get("name") for step in steps]
+    gate_index = names.index(_GATE_STEP)
+    suite_index = names.index(_FULL_SUITE_STEP)
+    assert gate_index < suite_index
+
+    command = shlex.split(steps[suite_index]["run"])
+    assert command[command.index("pytest") + 1 :] == [
+        "-n",
+        "auto",
+        "--dist=loadfile",
+        "--cov=datacron",
+        "--cov-report=term-missing",
+    ]
+    gate = shlex.split(steps[gate_index]["run"])
+    assert gate[gate.index("python") :] == [
+        "python",
+        "scripts/check_invariants.py",
+        "--static-only",
+    ]
+    # pytest reads this variable too, so a filter could hide there.
+    assert "PYTEST_ADDOPTS" not in (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    assert "continue-on-error" not in job
+    for index in (gate_index, suite_index):
+        assert "if" not in steps[index]
+        assert "continue-on-error" not in steps[index]
+
+
+def test_pytest_configuration_does_not_narrow_the_full_suite() -> None:
+    pyproject = tomllib.loads(
+        (_WORKFLOWS.parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    options = pyproject["tool"]["pytest"]["ini_options"]
+    assert options["testpaths"] == ["tests"]
+    assert not [item for item in options["addopts"] if item.startswith(_FORBIDDEN_ADDOPTS)]
+    assert pyproject["tool"]["coverage"]["report"]["fail_under"] == 85
+
+
+def _invariants_module(
+    monkeypatch: pytest.MonkeyPatch, return_codes: dict[str, int] | None = None
+) -> tuple[ModuleType, list[tuple[str, ...]]]:
+    """Load the gate script with logging and subprocesses replaced by recorders."""
+    spec = importlib.util.spec_from_file_location(
+        "check_invariants", _WORKFLOWS.parents[1] / "scripts" / "check_invariants.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    commands: list[tuple[str, ...]] = []
+
+    def run(command: tuple[str, ...], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(tuple(command))
+        return subprocess.CompletedProcess(command, (return_codes or {}).get(command[2], 0))
+
+    monkeypatch.setattr(module, "configure_logging", lambda _settings: None)
+    monkeypatch.setattr(module, "shutdown_logging", lambda: None)
+    monkeypatch.setattr(module.subprocess, "run", run)
+    return module, commands
+
+
+_PATHS = ("src", "tests", "scripts", "packaging")
+_STATIC_GATE = [
+    (sys.executable, "-m", "ruff", "check", *_PATHS),
+    (sys.executable, "-m", "ruff", "format", "--check", *_PATHS),
+    (sys.executable, "-m", "mypy", "--strict", *_PATHS),
+]
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        ([], [*_STATIC_GATE, (sys.executable, "-m", "pytest", "-m", "invariants")]),
+        (["--static-only"], _STATIC_GATE),
+    ],
+    ids=["local", "static-only"],
+)
+def test_invariant_gate_runs_the_expected_commands(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], expected: list[tuple[str, ...]]
+) -> None:
+    module, commands = _invariants_module(monkeypatch)
+    assert module.main(argv) == 0
+    assert commands == expected
+
+
+def test_static_only_gate_stops_at_the_first_failing_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module, commands = _invariants_module(monkeypatch, {"ruff": 3})
+    assert module.main(["--static-only"]) == 3
+    assert commands == _STATIC_GATE[:1]
+
+
+@pytest.mark.parametrize("argv", [[], ["--static-only"]], ids=["local", "static-only"])
+def test_invariant_gate_checks_the_server_version_first(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    module, commands = _invariants_module(monkeypatch)
+    monkeypatch.setattr(module, "_read_server_versions", lambda _path: ("0.0.0", "0.0.0"))
+    assert module.main(argv) == 1
+    assert commands == []

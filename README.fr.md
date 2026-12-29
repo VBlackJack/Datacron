@@ -619,7 +619,8 @@ python scripts/check_invariants.py
 ```
 
 `python scripts/check_invariants.py` est le contrôle local : lance-le avec les commandes
-ci-dessus avant de pousser, comme le fait la CI.
+ci-dessus avant de pousser. La CI exécute les mêmes contrôles, et exécute les tests marqués
+`invariants` une seule fois, au sein de la suite complète.
 
 ## Licence
 

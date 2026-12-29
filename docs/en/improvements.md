@@ -229,4 +229,5 @@ exact in both modes.
 The context-column migration now logs its row count and duration, and `pytest-xdist` is a
 development dependency: `uv run --frozen --extra dev pytest -n auto` runs the suite in
 parallel with one temporary directory per worker. Two pytest sessions started by hand in the
-same checkout still share the default temporary root and must not overlap.
+same checkout still share the default temporary root and must not overlap. CI also runs
+the suite in parallel, and keeps each test file on one process (`--dist=loadfile`).

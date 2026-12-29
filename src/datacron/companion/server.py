@@ -28,7 +28,7 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from urllib.parse import parse_qsl, urlparse
 
 from pydantic import ValidationError
@@ -285,6 +285,18 @@ class _RequestBodyError(ValueError):
     """Raised when a request body is malformed; the message is already localized."""
 
 
+class _Answer(NamedTuple):
+    """An HTTP answer that is ready to be written."""
+
+    status: HTTPStatus
+    body: bytes
+
+
+def _json_answer(status: HTTPStatus, payload: Mapping[str, Any]) -> _Answer:
+    """Serialize now, so that a result json refuses fails where the answer is built."""
+    return _Answer(status, json.dumps(payload).encode("utf-8"))
+
+
 def _remove_old_working_folders() -> None:
     """Remove what a copy that was cut short left; the panel never shows a failure of it."""
     try:
@@ -372,8 +384,10 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
         return bool(supplied) and hmac.compare_digest(supplied, expected)
 
     def _send_json(self, status: HTTPStatus, payload: Mapping[str, Any]) -> None:
-        raw = json.dumps(payload).encode("utf-8")
-        self.send_response(int(status))
+        self._send_answer(_json_answer(status, payload))
+
+    def _send_answer(self, answer: _Answer) -> None:
+        self.send_response(int(answer.status))
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -381,9 +395,9 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         for name, value in _ISOLATION_HEADERS:
             self.send_header(name, value)
-        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Content-Length", str(len(answer.body)))
         self.end_headers()
-        self.wfile.write(raw)
+        self.wfile.write(answer.body)
 
     def _send_html(self, html_text: str, nonce: str) -> None:
         raw = html_text.encode("utf-8")
@@ -452,7 +466,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
         if query_handler is not None:
             if self._authorize_api_get():
                 query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-                self._run_handler(parsed.path, query_handler, query)
+                self._send_answer(self._answer_for(parsed.path, query_handler, query))
             return
         self._send_json(HTTPStatus.NOT_FOUND, self._error("not_found"))
 
@@ -469,65 +483,67 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.NOT_FOUND, self._error("not_found"))
             return
         if parsed.path not in _EXCLUSIVE_ROUTES:
-            self._dispatch(parsed.path, handler)
+            self._send_answer(self._request_answer(parsed.path, handler))
             return
         lock = self._companion_server.exclusive_lock
         if not lock.acquire(blocking=False):
             self._send_json(HTTPStatus.CONFLICT, self._error("busy"))
             return
         try:
-            self._dispatch(parsed.path, handler)
+            answer = self._request_answer(parsed.path, handler)
         finally:
             lock.release()
+        # Sent after the release: a client that has read it may send its next request at once.
+        self._send_answer(answer)
 
-    def _dispatch(self, path: str, handler: PostHandler) -> None:
+    def _request_answer(self, path: str, handler: PostHandler) -> _Answer:
         try:
             body = self._read_json_body()
         except _RequestBodyError as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-            return
-        self._run_handler(path, handler, body)
+            return _json_answer(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        return self._answer_for(path, handler, body)
 
-    def _run_handler(self, path: str, handler: PostHandler, arguments: Mapping[str, Any]) -> None:
+    def _answer_for(self, path: str, handler: PostHandler, arguments: Mapping[str, Any]) -> _Answer:
         try:
             result = asyncio.run(
                 handler(arguments, profile_path=self._companion_server.profile_path)
             )
-            self._send_json(HTTPStatus.OK, result)
+            answer = _json_answer(HTTPStatus.OK, result)
         except (InboxError, CompanionRefusalError) as exc:
             # Before the ValueError branch: a folder refusal is one too.
-            self._send_json(HTTPStatus(exc.http_status), exc.payload())
+            answer = _json_answer(HTTPStatus(exc.http_status), exc.payload())
         except (
             ReadOnlyModeError,
             PathConfinementError,
             SystemPolicyError,
         ) as exc:
-            self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+            answer = _json_answer(HTTPStatus.FORBIDDEN, {"error": str(exc)})
         except ValidationError as exc:
             if _is_system_policy_error(exc):
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                answer = _json_answer(HTTPStatus.FORBIDDEN, {"error": str(exc)})
             else:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                answer = _json_answer(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except (ConfigCasConflictError, ConfigPendingBatchError, OperationLogError) as exc:
-            self._send_conflict(path, exc)
+            answer = self._conflict_answer(path, exc)
         except (ConfigValidationError, MigrationError, ValueError, FileNotFoundError) as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            answer = _json_answer(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except IndexRebuildError as exc:
             _LOGGER.warning("Companion index rebuild refused on %s: %s", path, exc)
-            self._send_json(HTTPStatus.CONFLICT, self._error("index_rebuild_refused"))
+            answer = _json_answer(HTTPStatus.CONFLICT, self._error("index_rebuild_refused"))
         except VaultLockBusyError as exc:
             _LOGGER.warning("Companion found the vault locked on %s: %s", path, exc)
-            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, self._error("vault_busy"))
+            answer = _json_answer(HTTPStatus.SERVICE_UNAVAILABLE, self._error("vault_busy"))
         except sqlite3.DatabaseError as exc:
-            self._send_index_error(path, exc)
+            answer = self._index_error_answer(path, exc)
         except Exception:
-            self._send_internal_error(path)
+            answer = self._internal_error_answer(path)
+        return answer
 
-    def _send_index_error(self, path: str, exc: sqlite3.DatabaseError) -> None:
+    def _index_error_answer(self, path: str, exc: sqlite3.DatabaseError) -> _Answer:
         """Answer for the index: locked, damaged, or a failure with nothing to advise."""
         if isinstance(exc, sqlite3.OperationalError) and _SQLITE_LOCKED_MARKER in str(exc):
             _LOGGER.warning("Companion found the index locked on %s: %s", path, exc)
-            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, self._error("vault_busy"))
+            answer = _json_answer(HTTPStatus.SERVICE_UNAVAILABLE, self._error("vault_busy"))
         elif is_index_damaged(exc):
             _LOGGER.warning("Companion found the index damaged on %s: %s", path, exc)
             payload = self._error("index_damaged")
@@ -540,20 +556,20 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
                     )
                 }
             payload = {**payload, "code": "index_damaged"}
-            self._send_json(HTTPStatus.CONFLICT, payload)
+            answer = _json_answer(HTTPStatus.CONFLICT, payload)
         else:
-            self._send_internal_error(path)
+            answer = self._internal_error_answer(path)
+        return answer
 
-    def _send_conflict(self, path: str, exc: Exception) -> None:
+    def _conflict_answer(self, path: str, exc: Exception) -> _Answer:
         """Answer 409, saying in the user's language when the settings moved."""
         if not isinstance(exc, ConfigCasConflictError):
-            self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
-            return
+            return _json_answer(HTTPStatus.CONFLICT, {"error": str(exc)})
         _LOGGER.warning("Companion settings conflict on %s: %s", path, exc)
         key = _conflict_key(path, exc)
-        self._send_json(HTTPStatus.CONFLICT, {**self._error(key), "code": key})
+        return _json_answer(HTTPStatus.CONFLICT, {**self._error(key), "code": key})
 
-    def _send_internal_error(self, path: str) -> None:
+    def _internal_error_answer(self, path: str) -> _Answer:
         """Log the active exception and answer without its detail."""
         _LOGGER.exception("Companion internal error on %s", path)
         payload = {
@@ -563,7 +579,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
                 folder=get_settings().log_dir,
             )
         }
-        self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, payload)
+        return _json_answer(HTTPStatus.INTERNAL_SERVER_ERROR, payload)
 
 
 def create_companion_server(
