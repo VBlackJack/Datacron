@@ -133,6 +133,8 @@ def test_payload_version_rejects_a_missing_executable(tmp_path: Path) -> None:
         "/DRuntimePath=C:/evil",
         "-druntimepath=C:/evil",
         "/DRuntimeFileCount=0",
+        "/DRehearseRejection",
+        "-drehearserejection=1",
     ],
 )
 def test_reserved_version_defines_cannot_be_overridden(argument: str) -> None:
@@ -245,3 +247,53 @@ def test_the_compiler_is_given_the_runtime_folder_beside_the_payload(
     assert f"/DRuntimePath={runtime}" in commands[-1]
     # Every file of the runtime folder, subfolders included: setup counts them.
     assert "/DRuntimeFileCount=2" in commands[-1]
+
+
+@pytest.mark.parametrize("rehearse", [False, True])
+def test_the_rejection_rehearsal_is_defined_only_when_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rehearse: bool
+) -> None:
+    executable = _payload(tmp_path)
+    compiler = tmp_path / "ISCC.exe"
+    compiler.write_bytes(b"placeholder")
+    output = tmp_path / "Datacron-Setup.exe"
+    output.write_bytes(b"placeholder")
+    commands: list[list[str]] = []
+
+    def fake_run(command: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(list(command))
+        return subprocess.CompletedProcess(
+            args=list(command), returncode=0, stdout="datacron 2026.0721.01", stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    build = _SCRIPT_GLOBALS["build_installer"]
+    monkeypatch.setitem(build.__globals__, "_INSTALLER_OUTPUT", output)
+
+    build(
+        app_version="2026.0721.01",
+        executable=executable,
+        iscc=compiler,
+        additional_iscc_arguments=[],
+        **({"rehearse_rejection": True} if rehearse else {}),
+    )
+
+    assert ("/DRehearseRejection" in commands[-1]) is rehearse
+
+
+@pytest.mark.parametrize("rehearse", [False, True])
+def test_the_rejection_flag_reaches_the_build(
+    monkeypatch: pytest.MonkeyPatch, rehearse: bool
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def fake_build(**kwargs: object) -> Path:
+        calls.append(kwargs)
+        return Path("Datacron-Setup.exe")
+
+    main = _SCRIPT_GLOBALS["main"]
+    monkeypatch.setitem(main.__globals__, "build_installer", fake_build)
+    flag = ["--rehearse-rejection"] if rehearse else []
+
+    assert main(["--app-version=2026.0721.01", "--no-ripgrep", *flag]) == 0
+    assert calls[0]["rehearse_rejection"] is rehearse

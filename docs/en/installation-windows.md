@@ -250,6 +250,17 @@ The installer ends a Datacron that is still running from this folder, so a sessi
 during an update must be reopened. The folder of the previous version is removed at the end of
 the installation; if something still holds it, it stays until the next installation.
 
+Reinstalling the same version restores missing files, but keeps those already there, even a
+damaged one. If Datacron still does not start after a reinstall:
+
+1. Close your AI assistants completely.
+2. In the installation folder (`%LOCALAPPDATA%\Programs\Datacron` unless you picked another),
+   delete the `_internal-<version>` folder.
+3. Run the same installer again.
+
+Your notes and settings are not touched. If Windows refuses to delete the folder, restart the
+computer first.
+
 If you point at a **different vault**, setup first replaces the entries of your assistants, then
 removes the Datacron entries stored in the assistant settings files inside the previous folder.
 Your notes, `_memory` and `.datacron` stay there; nothing is deleted.

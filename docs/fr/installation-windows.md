@@ -266,6 +266,17 @@ L'installeur arrête un Datacron encore lancé depuis ce dossier : une session r
 pendant une mise à jour doit donc être rouverte. Le dossier de la version précédente est retiré à
 la fin de l'installation ; si quelque chose le tient encore, il reste jusqu'à la suivante.
 
+Réinstaller la même version remet les fichiers manquants, mais garde ceux qui sont déjà là, même
+abîmés. Si Datacron ne démarre toujours pas après une réinstallation :
+
+1. Ferme complètement tes assistants IA.
+2. Dans le dossier d'installation (`%LOCALAPPDATA%\Programs\Datacron`, sauf si tu en as choisi un
+   autre), supprime le dossier `_internal-<version>`.
+3. Relance le même installeur.
+
+Tes notes et tes réglages ne sont pas touchés. Si Windows refuse de supprimer le dossier,
+redémarre d'abord l'ordinateur.
+
 Si tu pointes vers un **autre vault**, la configuration remplace d'abord les entrées de tes
 assistants, puis retire les entrées Datacron rangées dans les fichiers de réglages des assistants
 de l'ancien dossier. Tes notes, `_memory` et `.datacron` y restent ; rien n'est supprimé.

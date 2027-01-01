@@ -57,6 +57,7 @@ _RESERVED_ISCC_DEFINES: Final[tuple[str, ...]] = (
     "/dripgrepnoticespath",
     "/druntimepath",
     "/druntimefilecount",
+    "/drehearserejection",
 )
 
 
@@ -334,8 +335,13 @@ def build_installer(
     iscc: Path,
     additional_iscc_arguments: Sequence[str],
     ripgrep: Path | None = None,
+    rehearse_rejection: bool = False,
 ) -> Path:
-    """Validate the payload, invoke ISCC, and return the installer path."""
+    """Validate the payload, invoke ISCC, and return the installer path.
+
+    ``rehearse_rejection`` is for test builds only: setup then rejects the
+    program it has just installed.
+    """
     validated_output = validate_payload(executable, app_version)
     ripgrep_defines: list[str] = []
     if ripgrep is not None:
@@ -370,6 +376,7 @@ def build_installer(
         f"/DRuntimeFileCount={runtime_files}",
         f"/DPayloadVersionVerified={app_version}",
         *ripgrep_defines,
+        *(["/DRehearseRejection"] if rehearse_rejection else []),
         *additional_iscc_arguments,
         str(_INSTALLER_SCRIPT),
     ]
@@ -407,6 +414,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         help="Additional ISCC argument; repeat for multiple arguments.",
+    )
+    parser.add_argument(
+        "--rehearse-rejection",
+        action="store_true",
+        help="Test builds only: setup rejects the program it has just installed.",
     )
     ripgrep_group = parser.add_mutually_exclusive_group(required=True)
     ripgrep_group.add_argument(
@@ -451,6 +463,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             iscc=arguments.iscc,
             additional_iscc_arguments=arguments.iscc_argument,
             ripgrep=arguments.ripgrep_path,
+            rehearse_rejection=arguments.rehearse_rejection,
         )
         print(f"[installer] Built Windows installer: {output}")
         return 0

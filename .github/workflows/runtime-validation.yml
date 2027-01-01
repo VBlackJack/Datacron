@@ -99,6 +99,9 @@ jobs:
           uv run --frozen --no-sync --extra build --extra dev python packaging/windows/build_installer.py "--app-version=$candidateVersion" --no-ripgrep --iscc-argument=/DRehearseFailure
           if ($LASTEXITCODE -ne 0) { throw "Failing rehearsal installer build failed with exit code $LASTEXITCODE." }
           Move-Item -LiteralPath dist-installer/Datacron-Setup.exe -Destination dist-installer/Datacron-Setup-failing.exe
+          uv run --frozen --no-sync --extra build --extra dev python packaging/windows/build_installer.py "--app-version=$candidateVersion" --no-ripgrep --rehearse-rejection
+          if ($LASTEXITCODE -ne 0) { throw "Rejecting rehearsal installer build failed with exit code $LASTEXITCODE." }
+          Move-Item -LiteralPath dist-installer/Datacron-Setup.exe -Destination dist-installer/Datacron-Setup-rejecting.exe
           uv run --frozen --no-sync --extra build --extra dev python packaging/windows/build_installer.py "--app-version=$candidateVersion" --no-ripgrep
           if ($LASTEXITCODE -ne 0) { throw "Installer build without ripgrep failed with exit code $LASTEXITCODE." }
           Move-Item -LiteralPath dist-installer/Datacron-Setup.exe -Destination dist-installer/Datacron-Setup-no-ripgrep.exe
@@ -144,7 +147,8 @@ jobs:
           $previousHash = (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash.ToLowerInvariant()
           $olderHash = (Get-FileHash -LiteralPath dist-installer/Datacron-Setup-older.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $failingHash = (Get-FileHash -LiteralPath dist-installer/Datacron-Setup-failing.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --previous-installer $previous --previous-sha256 $previousHash --older-installer dist-installer/Datacron-Setup-older.exe --older-sha256 $olderHash --failing-installer dist-installer/Datacron-Setup-failing.exe --failing-sha256 $failingHash --require-upgrade-scenarios --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --ripgrep-sha256 $lockExe --ripgrep-notices-sha256 $noticesHash --no-ripgrep-installer dist-installer/Datacron-Setup-no-ripgrep.exe --no-ripgrep-sha256 $noRipgrepHash --require-ripgrep-scenarios --timeout 120 --total-timeout 840 --report install-evidence.json
+          $rejectingHash = (Get-FileHash -LiteralPath dist-installer/Datacron-Setup-rejecting.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --previous-installer $previous --previous-sha256 $previousHash --older-installer dist-installer/Datacron-Setup-older.exe --older-sha256 $olderHash --failing-installer dist-installer/Datacron-Setup-failing.exe --failing-sha256 $failingHash --rejecting-installer dist-installer/Datacron-Setup-rejecting.exe --rejecting-sha256 $rejectingHash --require-upgrade-scenarios --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --ripgrep-sha256 $lockExe --ripgrep-notices-sha256 $noticesHash --no-ripgrep-installer dist-installer/Datacron-Setup-no-ripgrep.exe --no-ripgrep-sha256 $noRipgrepHash --require-ripgrep-scenarios --timeout 120 --total-timeout 840 --report install-evidence.json
           if ($LASTEXITCODE -ne 0) { throw 'Installer verification failed.' }
       - name: Verify the wizard can be clicked through
         timeout-minutes: 10

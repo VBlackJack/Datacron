@@ -125,8 +125,10 @@ complète. Le workflow `Runtime validation` se lance à la demande et sur les pu
 `main` qui touchent l'installeur, le validateur ou les chemins de code de ripgrep. Il
 construit le programme sous forme de dossier, puis le même code sous la version inférieure
 `2000.0101.00`. Il en compile l'installeur candidat deux fois (avec le ripgrep épinglé, puis avec
-`--no-ripgrep`), l'installeur de version inférieure et un candidat construit avec
-`/DRehearseFailure`, qui s'interrompt après avoir copié le programme. Il
+`--no-ripgrep`), l'installeur de version inférieure et deux constructions de test du candidat :
+l'une avec `/DRehearseFailure`, qui s'interrompt après avoir copié le programme, l'autre avec
+`--rehearse-rejection`, dont l'installeur refuse le programme qu'il vient de copier et doit
+remettre l'ancien en place. Il
 installe et réinstalle le candidat sur une VM Windows hébergée jetable avec Python retiré du
 PATH d'exécution, vérifie les hashes de configuration et de fixture, puis une connexion
 MCP fraîche. Les lancements manuels conservent aussi les benchmarks concurrents comme
@@ -162,10 +164,11 @@ Deux scénarios mettent à jour une installation, et le workflow passe
   dossier `_MEI...` quand elle est tuée. Le candidat est ensuite installé par-dessus pendant
   qu'un client relance sans cesse le serveur, réinstallé, rétrogradé, remis à jour puis
   désinstallé. Les fichiers qu'une personne a ajoutés au dossier de l'application doivent rester.
-- `upgrade_between_runtime_folders` (`--older-installer`, `--failing-installer` et leurs
-  `--older-sha256`, `--failing-sha256`) : une mise à jour interrompue doit laisser l'ancienne
-  version fonctionnelle, et une mise à jour avec `/NOCLOSEAPPLICATIONS` sur un serveur lancé doit
-  l'arrêter et ne laisser qu'un dossier de runtime.
+- `upgrade_between_runtime_folders` (`--older-installer`, `--failing-installer`,
+  `--rejecting-installer` et leurs `--older-sha256`, `--failing-sha256`, `--rejecting-sha256`) :
+  une mise à jour interrompue, et une mise à jour dont le nouveau programme est refusé, doivent
+  laisser l'ancienne version fonctionnelle, et une mise à jour avec `/NOCLOSEAPPLICATIONS` sur
+  un serveur lancé doit l'arrêter et ne laisser qu'un dossier de runtime.
 
 Deux scénarios de plus existent pour le ripgrep embarqué. Ils ne s'exécutent que si
 leurs entrées sont données (`--ripgrep-sha256` et `--ripgrep-notices-sha256`, ou

@@ -30,6 +30,11 @@
 #ifndef RuntimeFileCount
   #error Compile through build_installer.py to count the files of the runtime folder
 #endif
+#ifdef RehearseRejection
+  ; Test builds only: one file more than the runtime folder holds, so that the
+  ; check of the new program fails and setup puts the previous one back.
+  #define RuntimeFileCount Int(RuntimeFileCount) + 1
+#endif
 #ifndef RuntimePath
   #define RuntimePath ExtractFilePath(PayloadPath) + RuntimeDirName
 #endif
@@ -217,7 +222,9 @@ Type: filesandordirs; Name: "{app}\_internal-????.????.??.old"
 [Files]
 ; Order matters: datacron.exe comes last, so that the installed version stays
 ; complete until everything the new one needs is on the disk. A same-version
-; reinstall skips identical runtime files, which a running program may hold.
+; reinstall skips identical runtime files, which a running program may hold. A file
+; damaged without a date change is therefore not repaired: the installation page of
+; the documentation gives the remedy.
 Source: "{#RuntimePath}\*"; DestDir: "{app}\{#RuntimeDirName}"; Flags: ignoreversion comparetimestamp recursesubdirs createallsubdirs
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
@@ -289,6 +296,8 @@ const
   SetAsideAttempts = 10;
   SetAsideRetryMs = 300;
   TerminateWaitMs = 5000;
+  { How long the new program has to answer with its version. }
+  ProgramCheckLimitMs = 120000;
   SnapshotProcesses = $00000002;
   ProcessTerminateAccess = $00000001;
   ProcessQueryLimitedAccess = $00001000;
@@ -331,6 +340,8 @@ var
   ProgramPath: String;
   SetAsidePath: String;
   PostInstallReached: Boolean;
+  { The new program is being asked for its version, under a timer. }
+  ProgramCheckRunning: Boolean;
   { A file of the new program was skipped, or the program does not start. }
   ProgramRejected: Boolean;
   VaultPage: TInputDirWizardPage;
@@ -405,6 +416,10 @@ function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
   external 'WaitForSingleObject@kernel32.dll stdcall';
 function GetLongPathNameW(ShortPath, LongPath: String; Size: DWORD): DWORD;
   external 'GetLongPathNameW@kernel32.dll stdcall';
+function SetTimer(hWnd, nIDEvent, uElapse, lpTimerFunc: Longword): Longword;
+  external 'SetTimer@user32.dll stdcall';
+function KillTimer(hWnd, nIDEvent: Longword): BOOL;
+  external 'KillTimer@user32.dll stdcall';
 
 function LongPathName(const Path: String): String;
 var
@@ -2634,6 +2649,17 @@ begin
   end;
 end;
 
+{ The timer of the version check. A message may already be queued when the timer
+  is removed, hence the flag. }
+procedure EndHungProgramCheck(Window, MessageId, TimerId, Elapsed: Longword);
+begin
+  if not ProgramCheckRunning then
+    Exit;
+  ProgramCheckRunning := False;
+  Log('Datacron check: the new program did not answer in time, ending it.');
+  EndProgramsAt(ExpandConstant('{app}\datacron.exe'), '');
+end;
+
 { The wizard offers to skip a file that fails to copy, and setup then carries on
   to the end: nothing says the new program is there until it is looked at. The
   version is compared because an older program may still hold the name. }
@@ -2641,6 +2667,7 @@ function NewProgramIsComplete: Boolean;
 var
   Path: String;
   ResultCode: Integer;
+  Timer: Longword;
 begin
   Result := False;
   Path := ExpandConstant('{app}\datacron.exe');
@@ -2654,8 +2681,22 @@ begin
     Log('Datacron check: files are missing from {#RuntimeDirName}.');
     Exit;
   end;
-  Result := RunDatacronCaptured(Path, '--version', ResultCode) and (ResultCode = 0) and
-    (SetupOutputTail.IndexOf('datacron {#AppVersion}') >= 0);
+  { The wait of ExecAndLogOutput dispatches window messages, so a timer can end a
+    program that hangs: the killed program returns a failure code and is rejected
+    like any other. Not done through cmd, which a policy can disable: a good
+    program would then be refused. }
+  ProgramCheckRunning := True;
+  Timer := SetTimer(0, 0, ProgramCheckLimitMs, CreateCallback(@EndHungProgramCheck));
+  if Timer = 0 then
+    Log('Datacron check: no timer, the version check has no time limit.');
+  try
+    Result := RunDatacronCaptured(Path, '--version', ResultCode) and (ResultCode = 0) and
+      (SetupOutputTail.IndexOf('datacron {#AppVersion}') >= 0);
+  finally
+    ProgramCheckRunning := False;
+    if Timer <> 0 then
+      KillTimer(0, Timer);
+  end;
   if not Result then
     Log('Datacron check: the new program does not answer with its version.');
 end;

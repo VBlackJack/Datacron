@@ -121,8 +121,10 @@ The `Runtime validation` workflow runs on demand and on pull requests into `main
 touch the installer, the validator or the ripgrep code paths. It builds the candidate
 program as one folder, and the same code again under the lower version `2000.0101.00`. From
 these it compiles the candidate installer twice (once with the pinned ripgrep, once with
-`--no-ripgrep`), the lower-version installer, and a candidate built with `/DRehearseFailure`,
-which aborts after it has copied the program. It installs and
+`--no-ripgrep`), the lower-version installer, and two test builds of the candidate: one built
+with `/DRehearseFailure`, which aborts after it has copied the program, and one built with
+`--rehearse-rejection`, whose setup rejects the program it has just copied and must put the older
+one back. It installs and
 reinstalls the candidate on a disposable hosted Windows VM with Python removed from runtime
 PATH, preserves fixture/configuration hashes and checks a fresh installed MCP
 connection. Manual runs also record concurrent-session benchmarks as artifacts.
@@ -155,8 +157,9 @@ Two scenarios update an installation, and the workflow passes `--require-upgrade
   `_MEI...` folder when killed. The candidate is then installed over it while a client keeps
   starting the server, reinstalled, downgraded, updated again and uninstalled. Files a person
   added to the application folder must remain.
-- `upgrade_between_runtime_folders` (`--older-installer`, `--failing-installer` and their
-  `--older-sha256`, `--failing-sha256`): an update that aborts must leave the older version
+- `upgrade_between_runtime_folders` (`--older-installer`, `--failing-installer`,
+  `--rejecting-installer` and their `--older-sha256`, `--failing-sha256`, `--rejecting-sha256`):
+  an update that aborts, and one whose new program setup rejects, must leave the older version
   working, and an update with `/NOCLOSEAPPLICATIONS` over a running server must end it and
   leave one runtime folder.
 

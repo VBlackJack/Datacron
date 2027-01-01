@@ -36,8 +36,9 @@ line cannot carry, and both results are recorded in
 The installed program is a folder: ``datacron.exe`` and the runtime folder of its
 version. A server that is killed must leave nothing in the temporary folder, and
 two scenarios update an installation: one from the last one-file release, one
-between two runtime folders, with an update that aborts. They need other
-installers, and ``--require-upgrade-scenarios`` makes a forgotten one a failure.
+between two runtime folders, with an update that aborts and one whose new
+program setup rejects. They need other installers, and
+``--require-upgrade-scenarios`` makes a forgotten one a failure.
 
 Two more scenarios cover the installer that bundles ripgrep, and they need
 inputs the others do not: the expected digests of the bundled files, and a
@@ -193,12 +194,15 @@ _OPTION_OLDER_INSTALLER: Final[str] = "--older-installer"
 _OPTION_OLDER_SHA256: Final[str] = "--older-sha256"
 _OPTION_FAILING_INSTALLER: Final[str] = "--failing-installer"
 _OPTION_FAILING_SHA256: Final[str] = "--failing-sha256"
+_OPTION_REJECTING_INSTALLER: Final[str] = "--rejecting-installer"
+_OPTION_REJECTING_SHA256: Final[str] = "--rejecting-sha256"
 # Each installer given on the command line, with the option of its digest.
 _INSTALLER_OPTIONS: Final[tuple[tuple[str, str], ...]] = (
     (_OPTION_NO_RIPGREP_INSTALLER, _OPTION_NO_RIPGREP_SHA256),
     (_OPTION_PREVIOUS_INSTALLER, _OPTION_PREVIOUS_SHA256),
     (_OPTION_OLDER_INSTALLER, _OPTION_OLDER_SHA256),
     (_OPTION_FAILING_INSTALLER, _OPTION_FAILING_SHA256),
+    (_OPTION_REJECTING_INSTALLER, _OPTION_REJECTING_SHA256),
 )
 _UPGRADE_SCENARIOS: Final[frozenset[str]] = frozenset(
     {_SCENARIO_UPGRADE_FROM_PREVIOUS, _SCENARIO_UPGRADE_RUNTIME}
@@ -387,6 +391,7 @@ class Context:
     previous_installer: Path | None = None
     older_installer: Path | None = None
     failing_installer: Path | None = None
+    rejecting_installer: Path | None = None
     # When the whole run must be over, on the monotonic clock.
     deadline: float = math.inf
     # The programs of this scenario that had to be stopped.
@@ -2382,10 +2387,14 @@ def _require_one_runtime_folder(destination: Path) -> str:
     folders = _runtime_folders(destination)
     if len(folders) != 1 or not _RUNTIME_FOLDER.fullmatch(folders[0]):
         raise ScenarioError(f"expected one runtime folder, found {folders}")
+    _require_no_set_aside_program(destination)
+    return folders[0]
+
+
+def _require_no_set_aside_program(destination: Path) -> None:
     leftovers = sorted(p.name for p in destination.glob(f"*{_SET_ASIDE_MARK}*"))
     if leftovers:
         raise ScenarioError(f"setup left a program set aside: {leftovers}")
-    return folders[0]
 
 
 def _unpacked_folders(temporary: Path) -> list[str]:
@@ -3015,6 +3024,49 @@ def _rehearse_an_aborted_update(
     _require_served_version(context, executable, vault, old_runtime)
 
 
+def _rehearse_a_rejected_update(
+    context: Context,
+    destination: Path,
+    vault: Path,
+    rejecting: Path,
+    old_runtime: str,
+    evidence: dict[str, Any],
+) -> None:
+    """Install a program that setup rejects: the older one must be put back."""
+    executable = destination / "datacron.exe"
+    old_program = digest(executable)
+    server = _Server(executable, vault, context.env, context.limit())
+    try:
+        rejected = _install(
+            dataclasses.replace(context, installer=rejecting),
+            destination=destination,
+            vault_argument=f'/VAULT="{vault}"',
+        )
+    finally:
+        server.kill()
+    evidence["rejected_exit_code"] = rejected.returncode
+    if rejected.returncode != _SETUP_FAILED_EXIT:
+        raise ScenarioError(f"the rejected update exited with {rejected.returncode}")
+    if digest(executable) != old_program:
+        raise ScenarioError("the rejected update did not put the program back")
+    folders = _runtime_folders(destination)
+    evidence["runtime_folders_after_rejection"] = folders
+    if old_runtime not in folders:
+        raise ScenarioError(f"the rejected update removed {old_runtime}: {folders}")
+    _require_no_set_aside_program(destination)
+    _require_served_version(context, executable, vault, old_runtime)
+    # Setup does not roll back here: the new runtime folder stays beside the old one.
+    others = [name for name in folders if name != old_runtime]
+    if len(others) != 1:
+        raise ScenarioError(f"expected one new runtime folder, found {folders}")
+    # As if one file had been skipped or quarantined: setup counts the files, so
+    # the successful update that follows has to restore it.
+    files = sorted(path for path in (destination / others[0]).rglob("*") if path.is_file())
+    if not files:
+        raise ScenarioError(f"{others[0]} holds no file")
+    files[0].unlink()
+
+
 def _update_over_a_held_server(
     context: Context,
     destination: Path,
@@ -3043,16 +3095,18 @@ def _update_over_a_held_server(
 
 
 def scenario_upgrade_between_runtime_folders(context: Context) -> dict[str, Any]:
-    """Update between two one-folder builds, after an update that aborts.
+    """Update between two one-folder builds, after two updates that fail.
 
-    The aborted one fails after it has copied the program: the older version
-    must start again. The successful one runs with /NOCLOSEAPPLICATIONS while a
+    The first aborts after it has copied the program, and setup rejects the
+    program of the second one: each time the older version must start again.
+    The successful one runs with /NOCLOSEAPPLICATIONS while a
     server is held open, so that setup itself has to end it before it can remove
     the older runtime folder.
     """
     older, failing = context.older_installer, context.failing_installer
-    if older is None or failing is None:
-        raise ScenarioError("the older and failing installers were not provided")
+    rejecting = context.rejecting_installer
+    if older is None or failing is None or rejecting is None:
+        raise ScenarioError("the older, failing and rejecting installers were not provided")
     vault, _fixture = _write_canary_vault(context, "runtime-vault")
     destination = context.root / "app-runtime"
     evidence: dict[str, Any] = {}
@@ -3062,6 +3116,9 @@ def scenario_upgrade_between_runtime_folders(context: Context) -> dict[str, Any]
             old_runtime = _require_one_runtime_folder(destination)
 
             _rehearse_an_aborted_update(context, destination, vault, failing, old_runtime, evidence)
+            _rehearse_a_rejected_update(
+                context, destination, vault, rejecting, old_runtime, evidence
+            )
             _update_over_a_held_server(context, destination, vault, old_runtime, evidence)
         finally:
             evidence["uninstall_exit_code"] = _uninstall(context, destination)
@@ -3116,6 +3173,8 @@ _OPTIONAL_SCENARIOS: Final[
             _OPTION_OLDER_SHA256,
             _OPTION_FAILING_INSTALLER,
             _OPTION_FAILING_SHA256,
+            _OPTION_REJECTING_INSTALLER,
+            _OPTION_REJECTING_SHA256,
         ),
     ),
 )
@@ -3207,12 +3266,14 @@ def _build_parser() -> argparse.ArgumentParser:
         (_OPTION_PREVIOUS_INSTALLER, "The last one-file installer, updated from."),
         (_OPTION_OLDER_INSTALLER, "A one-folder installer of a lower version."),
         (_OPTION_FAILING_INSTALLER, "The candidate built with /DRehearseFailure."),
+        (_OPTION_REJECTING_INSTALLER, "The candidate built with --rehearse-rejection."),
     ):
         parser.add_argument(option, type=Path, help=text_help)
     for option, named in (
         (_OPTION_PREVIOUS_SHA256, _OPTION_PREVIOUS_INSTALLER),
         (_OPTION_OLDER_SHA256, _OPTION_OLDER_INSTALLER),
         (_OPTION_FAILING_SHA256, _OPTION_FAILING_INSTALLER),
+        (_OPTION_REJECTING_SHA256, _OPTION_REJECTING_INSTALLER),
     ):
         parser.add_argument(option, help=f"Expected SHA-256 of the installer named by {named}.")
     parser.add_argument(
@@ -3362,6 +3423,7 @@ def main() -> int:
         previous_installer=others[_OPTION_PREVIOUS_INSTALLER],
         older_installer=others[_OPTION_OLDER_INSTALLER],
         failing_installer=others[_OPTION_FAILING_INSTALLER],
+        rejecting_installer=others[_OPTION_REJECTING_INSTALLER],
         no_ripgrep_sha256=arguments.no_ripgrep_sha256,
         # Beside the report, so that the upload of the evidence can name both.
         pictures=(

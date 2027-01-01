@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -1058,6 +1059,8 @@ def test_the_validator_knows_both_ripgrep_scenarios_without_changing_the_others(
         "--older-sha256",
         "--failing-installer",
         "--failing-sha256",
+        "--rejecting-installer",
+        "--rejecting-sha256",
     )
     assert not set(optional) & {name for name, _run in module._SCENARIOS}
     assert optional["bundled_ripgrep_used"] == ("--ripgrep-sha256", "--ripgrep-notices-sha256")
@@ -1322,6 +1325,118 @@ def test_the_previous_program_goes_only_once_the_new_one_is_seen_to_start() -> N
     assert "#ifndef RuntimeFileCount" in _source()
 
 
+def test_the_version_check_of_the_new_program_has_a_time_limit() -> None:
+    source = _source()
+    assert "external 'SetTimer@user32.dll stdcall';" in source
+    assert "external 'KillTimer@user32.dll stdcall';" in source
+    assert "ProgramCheckLimitMs = 120000;" in source
+
+    complete = _routine_text("NewProgramIsComplete")
+    flagged = complete.index("ProgramCheckRunning := True;")
+    armed = complete.index("SetTimer(0, 0, ProgramCheckLimitMs, CreateCallback(")
+    tried = complete.index("try", armed)
+    check = complete.index("RunDatacronCaptured(Path, '--version', ResultCode)")
+    final = complete.index("finally", check)
+    assert flagged < armed < tried < check < final
+    assert final < complete.index("ProgramCheckRunning := False;")
+    assert final < complete.index("KillTimer(0, Timer);")
+
+    hung = _routine_text("EndHungProgramCheck")
+    assert hung.index("if not ProgramCheckRunning then") < hung.index("EndProgramsAt(")
+    assert hung.index("ProgramCheckRunning := False;") < hung.index("EndProgramsAt(")
+    assert "ExpandConstant('{app}\\datacron.exe')" in hung
+
+
+def test_the_rehearsed_rejection_exists_only_in_a_test_build() -> None:
+    source = _source()
+    guard = source.index("#ifndef RuntimeFileCount")
+    rehearsal = source.index("#ifdef RehearseRejection")
+
+    assert guard < source.index("#endif", guard) < rehearsal
+    assert "#define RuntimeFileCount Int(RuntimeFileCount) + 1" in source[rehearsal:]
+    release = _RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert "RehearseRejection" not in release
+    assert "rehearse-rejection" not in release
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        (None, None),
+        ("exit_code", "exited with 0"),
+        ("program", "did not put the program back"),
+        ("old_runtime", "removed _internal-2000"),
+        ("set_aside", "left a program set aside"),
+    ],
+)
+def test_the_rejected_update_rehearsal_requires_the_previous_program(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str | None,
+    message: str | None,
+) -> None:
+    module = _validator_module()
+    destination = tmp_path / "app"
+    old_runtime = "_internal-2000.0101.00"
+    new_runtime = "_internal-2027.0101.00"
+    (destination / old_runtime).mkdir(parents=True)
+    executable = destination / "datacron.exe"
+    executable.write_bytes(b"older")
+    served: list[str] = []
+    killed: list[bool] = []
+
+    class _FakeServer:
+        def __init__(self, *_args: object) -> None:
+            pass
+
+        def kill(self) -> None:
+            killed.append(True)
+
+    def fake_install(context: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert getattr(context, "installer") == tmp_path / "rejecting.exe"  # noqa: B009
+        (destination / new_runtime).mkdir()
+        for name in ("a.dll", "b.dll"):
+            (destination / new_runtime / name).write_bytes(b"new")
+        if fault == "program":
+            executable.write_bytes(b"newer")
+        if fault == "old_runtime":
+            (destination / old_runtime).rmdir()
+        if fault == "set_aside":
+            (destination / "datacron.exe.setup-old").write_bytes(b"older")
+        code = 0 if fault == "exit_code" else module._SETUP_FAILED_EXIT
+        return subprocess.CompletedProcess(args="setup", returncode=code)
+
+    monkeypatch.setattr(module, "_install", fake_install)
+    monkeypatch.setattr(module, "_Server", _FakeServer)
+    monkeypatch.setattr(
+        module, "_require_served_version", lambda *args: served.append(str(args[-1]))
+    )
+    context = module.Context(installer=tmp_path / "candidate.exe", root=tmp_path, env={}, timeout=1)
+    evidence: dict[str, object] = {}
+
+    def rehearse() -> None:
+        module._rehearse_a_rejected_update(
+            context,
+            destination,
+            tmp_path / "vault",
+            tmp_path / "rejecting.exe",
+            old_runtime,
+            evidence,
+        )
+
+    if message is None:
+        rehearse()
+        assert evidence["rejected_exit_code"] == module._SETUP_FAILED_EXIT
+        assert evidence["runtime_folders_after_rejection"] == [old_runtime, new_runtime]
+        assert served == [old_runtime]
+        # One file is taken away, which the successful update has to restore.
+        assert [path.name for path in (destination / new_runtime).iterdir()] == ["b.dll"]
+    else:
+        with pytest.raises(module.ScenarioError, match=message):
+            rehearse()
+    assert killed == [True]
+
+
 def test_old_runtime_folders_are_renamed_before_they_are_deleted() -> None:
     """A folder in use refuses the rename, so a live program never loses files."""
     prune = _routine_text("RemoveOldRuntimes")
@@ -1373,8 +1488,11 @@ def test_the_validator_is_given_the_upgrade_installers() -> None:
         "--older-sha256",
         "--failing-installer",
         "--failing-sha256",
+        "--rejecting-installer",
+        "--rejecting-sha256",
         "--require-upgrade-scenarios",
         "/DRehearseFailure",
+        "--rehearse-rejection",
     ):
         assert option in workflow, option
     assert "f27429e5fdc5ec961478b72493d3e1e4aef05867e187ac5a7e3dbf11a9dc579a" in workflow
@@ -1385,6 +1503,7 @@ def test_the_new_upgrade_options_go_in_pairs_and_are_digests() -> None:
         ("--previous-installer", "--previous-sha256"),
         ("--older-installer", "--older-sha256"),
         ("--failing-installer", "--failing-sha256"),
+        ("--rejecting-installer", "--rejecting-sha256"),
     ):
         with pytest.raises(SystemExit):
             _validate([path_option, "other.exe"])
