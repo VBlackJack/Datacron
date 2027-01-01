@@ -14,17 +14,19 @@
 
 <#
 .SYNOPSIS
-    Build the standalone Datacron executable (Windows) with PyInstaller.
+    Build the standalone Datacron program (Windows) with PyInstaller.
 .DESCRIPTION
-    Produces a single-file `datacron.exe` that bundles the CLI, its Python
-    runtime, and the packaged data files (reliability evidence and
-    contradiction data). Run from an environment where the `[build]` optional
+    Produces a `datacron` folder holding `datacron.exe` and, beside it, the
+    `_internal-<version>` folder with the Python runtime and the packaged data
+    files (reliability evidence and contradiction data). A one-file program
+    would unpack itself into the temporary folder at each start and leave that
+    copy behind when it is killed. Run from an environment where the `[build]` optional
     dependency (PyInstaller) is installed, e.g. `pip install -e ".[build]"`.
 .PARAMETER Python
     Path to the Python interpreter to build with. Defaults to the repository
     virtual environment.
 .PARAMETER OutputDir
-    Directory that receives the built executable. Defaults to `dist`.
+    Directory that receives the `datacron` folder. Defaults to `dist`.
 .PARAMETER Clean
     Remove the previous build work folder and built program before building.
     Other files in the output directory stay.
@@ -38,7 +40,7 @@ param(
     [Parameter(Mandatory = $false)]
     [string]$Python = "",
 
-    # Output directory for the built executable.
+    # Output directory for the built program.
     [Parameter(Mandatory = $false)]
     [string]$OutputDir = "dist",
 
@@ -88,9 +90,30 @@ try {
         throw "PyInstaller is not installed. Run: $Python -m pip install -e `".[build]`""
     }
 
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $version = "$(& $Python -c "import datacron; print(datacron.__version__)" 2>$null)".Trim()
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    if ($version -notmatch '^\d{4}\.\d{4}\.\d{2}$') {
+        throw "Could not read the Datacron version with $Python (got '$version')."
+    }
+
+    # PyInstaller deletes its whole output folder, and the output directory is
+    # whatever the caller named: refuse a folder this script did not build.
+    $bundlePath = Join-Path $DistPath $ExeName
+    $exePath = Join-Path $bundlePath "$ExeName.exe"
+    if ((Test-Path -LiteralPath $bundlePath) -and -not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+        throw "$bundlePath exists without $ExeName.exe inside: move or remove it, then build again."
+    }
+
     if ($Clean) {
         # Only what this script builds: the output folder is whatever the caller named.
-        foreach ($path in @($WorkPath, (Join-Path $DistPath "$ExeName.exe"))) {
+        # The single file is what earlier versions of this script built.
+        foreach ($path in @($WorkPath, $bundlePath, (Join-Path $DistPath "$ExeName.exe"))) {
             if ((Test-Path -LiteralPath $path) -and $PSCmdlet.ShouldProcess($path, "Remove")) {
                 Write-Verbose "Removing $path"
                 Remove-Item -LiteralPath $path -Recurse -Force
@@ -101,7 +124,8 @@ try {
     $arguments = @(
         "-m", "PyInstaller",
         "--noconfirm",
-        "--onefile",
+        "--onedir",
+        "--contents-directory", "_internal-$version",
         "--name", $ExeName,
         # Absolute: PyInstaller resolves a relative icon against --specpath.
         "--icon", $IconPath,
@@ -123,9 +147,8 @@ try {
             throw "PyInstaller build failed with exit code $LASTEXITCODE."
         }
 
-        $exePath = Join-Path $DistPath "$ExeName.exe"
         if (Test-Path $exePath) {
-            Write-Output "Built standalone executable: $exePath"
+            Write-Output "Built standalone program: $exePath"
         } else {
             throw "Build reported success but $exePath is missing."
         }

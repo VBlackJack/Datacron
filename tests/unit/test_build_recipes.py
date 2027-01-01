@@ -30,6 +30,8 @@ import re
 from pathlib import Path
 from typing import Final
 
+import yaml
+
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _POSIX_SCRIPT: Final[Path] = _REPO_ROOT / "scripts" / "build_installer.sh"
 _WINDOWS_SCRIPT: Final[Path] = _REPO_ROOT / "scripts" / "build_installer.ps1"
@@ -38,7 +40,6 @@ _RUNTIME_WORKFLOW: Final[Path] = _REPO_ROOT / ".github" / "workflows" / "runtime
 
 _BUNDLING_FLAGS: Final[tuple[str, ...]] = (
     "--noconfirm",
-    "--onefile",
     "--collect-data",
     "--collect-submodules",
     "--hidden-import",
@@ -91,8 +92,57 @@ def test_every_recipe_declares_the_same_bundled_modules() -> None:
     )
 
 
-def test_every_recipe_uses_the_same_bundling_mode() -> None:
+def test_every_recipe_declares_the_same_bundling_flags() -> None:
     for path in (_POSIX_SCRIPT, _WINDOWS_SCRIPT, _RELEASE_WORKFLOW):
         text = path.read_text(encoding="utf-8")
         missing = [flag for flag in _BUNDLING_FLAGS if flag not in text]
         assert not missing, f"{path.name} is missing {missing}"
+
+
+# A one-file program unpacks itself into the temporary folder at each start, and a
+# killed process leaves that copy behind. Windows ships one folder instead, whose
+# runtime folder carries the version so that an update never writes into a folder
+# a running program uses. Linux and macOS stay one-file.
+def test_windows_builds_one_folder_with_a_runtime_named_after_the_version() -> None:
+    windows = _WINDOWS_SCRIPT.read_text(encoding="utf-8")
+
+    assert '"--onedir"' in windows
+    assert '"--contents-directory", "_internal-$version"' in windows
+    assert "--onefile" not in windows
+
+
+def test_posix_builds_stay_one_file() -> None:
+    posix = _POSIX_SCRIPT.read_text(encoding="utf-8")
+
+    assert "--onefile" in posix
+    assert "--onedir" not in posix
+
+
+def test_the_release_workflow_chooses_one_folder_for_windows_only() -> None:
+    job = yaml.safe_load(_RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build"]
+    binaries = {item["os"]: item["binary"] for item in job["strategy"]["matrix"]["include"]}
+    (build,) = [step for step in job["steps"] if "--name datacron " in step.get("run", "")]
+    run = build["run"]
+    branch = re.search(r'if \[\[ "\$RUNNER_OS" == Windows \]\]; then\n(.*?)\nfi\n', run, re.S)
+
+    assert branch is not None, "the build step has no Windows branch"
+    assert '--onedir --contents-directory "_internal-$version"' in branch.group(1)
+    assert "--onedir" not in run.replace(branch.group(0), "")
+    assert "mode=(--onefile)" in run[: branch.start()]
+    assert '"${mode[@]}"' in run[branch.end() :]
+    assert binaries == {
+        "windows-latest": "dist/datacron/datacron.exe",
+        "macos-latest": "dist/datacron",
+        "ubuntu-latest": "dist/datacron",
+    }
+
+
+def test_the_windows_validation_builds_the_same_one_folder_bundle() -> None:
+    steps = yaml.safe_load(_RUNTIME_WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+        "windows-install"
+    ]["steps"]
+    (build,) = [step for step in steps if "--name datacron " in step.get("run", "")]
+
+    assert "--onedir" in build["run"]
+    assert "--contents-directory" in build["run"]
+    assert "--onefile" not in build["run"]

@@ -21,12 +21,14 @@ installed.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import importlib.util
 import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -305,7 +307,7 @@ def test_the_validator_ends_before_its_step_and_the_step_before_the_job() -> Non
     job = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["windows-install"]
     steps = [step for step in job["steps"] if "verify_windows_install.py --" in step.get("run", "")]
 
-    assert len(steps) == 2
+    assert len(steps) == 3
     assert sum(step["timeout-minutes"] for step in steps) < job["timeout-minutes"]
     margin = _module()._HARD_EXIT_MARGIN_SECONDS
     for step in steps:
@@ -761,3 +763,314 @@ def test_a_descendant_that_outlives_the_deadline_is_recorded(
         assert record["still_running"] == [child]
         assert not ended()
         assert f"still running after 1 s: processes [{child}]" in capsys.readouterr().out
+
+
+def _program_writing(tmp_path: Path, body: str) -> Path:
+    program = tmp_path / "writer.py"
+    program.write_text(f"import os, pathlib, sys, time\n{body}", encoding="utf-8")
+    return program
+
+
+_WRITES_ARGUMENT: Final[str] = (
+    "pathlib.Path(sys.argv[1]).write_bytes(sys.argv[2].encode() + b'\\r\\nno newline')\n"
+)
+
+
+def test_every_program_log_is_kept_under_a_number_of_its_own(tmp_path: Path) -> None:
+    module = _module()
+    logs = tmp_path / "evidence-logs"
+    logs.mkdir()
+    (logs / "007-earlier-run-setup.log").write_bytes(b"left as it was")
+    program = _program_writing(tmp_path, _WRITES_ARGUMENT)
+    log = tmp_path / "setup.log"
+    context = _context(module, tmp_path, timeout=_STAND_IN_SECONDS, logs=logs)
+
+    for used, text in ((context, "first"), (dataclasses.replace(context, scenario="next"), "two")):
+        module._discard_log(log)
+        module._run_command(used, [sys.executable, str(program), str(log), text], log=log)
+
+    assert {path.name: path.read_bytes() for path in logs.iterdir()} == {
+        "007-earlier-run-setup.log": b"left as it was",
+        "008-stand_in-setup.log": b"first\r\nno newline",
+        "009-next-setup.log": b"two\r\nno newline",
+    }
+
+
+def test_the_kept_copy_is_current_while_the_program_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+    monkeypatch.setattr(module, "_FOLLOW_SECONDS", 0.05)
+    logs = tmp_path / "evidence-logs"
+    log = tmp_path / "setup.log"
+    copy = logs / "001-stand_in-setup.log"
+    program = _program_writing(
+        tmp_path,
+        "pathlib.Path(sys.argv[1]).write_bytes(b'the step that hangs')\n"
+        f"for _ in range({_STAND_IN_SECONDS * 10}):\n"
+        "    copy = pathlib.Path(sys.argv[2])\n"
+        "    if copy.exists() and copy.read_bytes() == b'the step that hangs': sys.exit(0)\n"
+        "    time.sleep(0.05)\n"
+        "sys.exit(1)\n",
+    )
+    context = _context(module, tmp_path, timeout=_STAND_IN_SECONDS, logs=logs)
+
+    completed = module._run_command(
+        context, [sys.executable, str(program), str(log), str(copy)], log=log
+    )
+
+    assert completed.returncode == 0
+
+
+@pytest.mark.parametrize("broken", ["folder", "copy"])
+def test_a_copy_that_cannot_be_written_never_fails_the_program(tmp_path: Path, broken: str) -> None:
+    module = _module()
+    logs = tmp_path / "evidence-logs"
+    copy = logs / "001-stand_in-setup.log"
+    log = tmp_path / "setup.log"
+    if broken == "folder":
+        logs.write_text("a file where the folder should be", encoding="utf-8")
+        body = _WRITES_ARGUMENT
+    else:
+        # The copy turns into a folder while the program runs.
+        body = "os.remove(sys.argv[3])\nos.mkdir(sys.argv[3])\n" + _WRITES_ARGUMENT
+    program = _program_writing(tmp_path, body)
+    context = _context(module, tmp_path, timeout=_STAND_IN_SECONDS, logs=logs)
+
+    completed = module._run_command(
+        context, [sys.executable, str(program), str(log), "done", str(copy)], log=log
+    )
+
+    assert completed.returncode == 0
+
+
+class _EndedProgram:
+    """Stand in for a started program: it writes its log and has already ended."""
+
+    pid = 4
+    returncode = 0
+
+    def __init__(self, command: str, **_kwargs: object) -> None:
+        named = re.search(r'/LOG="([^"]+)"', command)
+        assert named is not None
+        Path(named.group(1)).write_bytes(b"written by the program")
+
+    def wait(self, timeout: float) -> int:
+        return 0
+
+    def poll(self) -> int:
+        return 0
+
+
+def test_the_logs_of_the_wizard_and_of_the_uninstaller_are_kept_too(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+
+    class Opened:
+        pages: Final[list[str]] = []
+
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def open(self) -> None:
+            pass
+
+    monkeypatch.setattr(module.subprocess, "Popen", _EndedProgram)
+    monkeypatch.setattr(module, "Wizard", Opened)
+    monkeypatch.setattr(module, "_desktop", _BoxDesktop)
+    monkeypatch.setattr(module, "_wait_until_removed", lambda _destination, _seconds: True)
+    logs = tmp_path / "evidence-logs"
+    destination = tmp_path / "app"
+    destination.mkdir()
+    (destination / "unins000.exe").write_bytes(b"stand-in")
+    context = _context(module, tmp_path, logs=logs)
+
+    module._click_through(context, destination, lambda _wizard: None, extra=())
+    module._uninstall_settled(context, destination)
+
+    assert {path.name: path.read_bytes() for path in logs.iterdir()} == {
+        "001-stand_in-app.interactive.log": b"written by the program",
+        "002-stand_in-app.uninstall.log": b"written by the program",
+    }
+
+
+@pytest.mark.parametrize("options", [(), ("--interactive",)])
+def test_the_run_keeps_the_logs_beside_the_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, options: tuple[str, ...]
+) -> None:
+    module = _module()
+    seen: list[Path | None] = []
+
+    def only(context: Any) -> dict[str, Any]:
+        seen.append(context.logs)
+        return {}
+
+    _run_main(module, monkeypatch, tmp_path, [("only", only)], *options)
+
+    assert seen == [(tmp_path / "evidence-logs").resolve()]
+
+
+def _upgrade_stand_in(
+    module: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[Any, list[tuple[str, ...]]]:
+    """Leave the machine alone and record what each installation asks for."""
+    asked: list[tuple[str, ...]] = []
+    runtimes = iter(["_internal-2000.0101.00"])
+
+    def install(
+        _context: object, *, destination: Path, extra: tuple[str, ...] = (), **_k: Any
+    ) -> Any:
+        destination.mkdir(exist_ok=True)
+        asked.append(extra)
+        return subprocess.CompletedProcess("setup", 0, "", "")
+
+    class Server:
+        def __init__(self, *_args: object) -> None:
+            pass
+
+        def ended(self, _seconds: float) -> bool:
+            return True
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(module, "_install", install)
+    monkeypatch.setattr(module, "_uninstall", lambda _context, _destination: 0)
+    monkeypatch.setattr(module, "_unpacked_by_a_killed_server", lambda *_a: ["_MEI1"])
+    monkeypatch.setattr(
+        module, "_relaunching_client", lambda *_a: contextlib.nullcontext(list[int]())
+    )
+    monkeypatch.setattr(
+        module,
+        "_require_one_runtime_folder",
+        lambda _destination: next(runtimes, "_internal-2000.0102.00"),
+    )
+    monkeypatch.setattr(module, "_require_no_unpacked_folder", lambda *_a: [])
+    monkeypatch.setattr(module, "_require_served_version", lambda *_a: None)
+    monkeypatch.setattr(module, "_rehearse_an_aborted_update", lambda *_a: None)
+    monkeypatch.setattr(module, "_rehearse_a_rejected_update", lambda *_a: None)
+    monkeypatch.setattr(module, "_Server", Server)
+    context = _context(
+        module,
+        tmp_path,
+        previous_installer=tmp_path / "previous.exe",
+        older_installer=tmp_path / "older.exe",
+        failing_installer=tmp_path / "failing.exe",
+        rejecting_installer=tmp_path / "rejecting.exe",
+    )
+    return context, asked
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["scenario_upgrade_from_previous_installer", "scenario_upgrade_between_runtime_folders"],
+)
+def test_only_the_first_install_of_an_update_scenario_asks_for_the_index(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scenario: str
+) -> None:
+    module = _module()
+    context, asked = _upgrade_stand_in(module, monkeypatch, tmp_path)
+    monkeypatch.setattr(module, "_serve", lambda *_a: {})
+
+    getattr(module, scenario)(context)
+
+    assert asked[0] == ("/INDEX",)
+    assert len(asked) > 2
+    assert not any("/INDEX" in extra for extra in asked[1:])
+
+
+def test_an_error_of_the_mcp_client_is_named_and_keeps_the_evidence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+    context, _asked = _upgrade_stand_in(module, monkeypatch, tmp_path)
+    group = ExceptionGroup(
+        "unhandled errors in a TaskGroup",
+        [ExceptionGroup("inner", [RuntimeError("index not consistent")]), ValueError("closed")],
+    )
+
+    async def fail(*_args: object) -> dict[str, Any]:
+        raise group
+
+    monkeypatch.setattr(module, "bounded_smoke", fail)
+
+    with pytest.raises(module.ScenarioError) as caught:
+        module.scenario_upgrade_from_previous_installer(context)
+
+    assert "RuntimeError: index not consistent; ValueError: closed" in str(caught.value)
+    assert caught.value.evidence["old_program_left_in_temp"] == ["_MEI1"]
+    assert caught.value.evidence["uninstall_exit_code"] == 0
+    assert caught.value.__cause__ is not None
+    assert caught.value.__cause__.__cause__ is group
+
+
+def test_an_interruption_inside_the_mcp_client_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+
+    async def interrupted(*_args: object) -> dict[str, Any]:
+        raise BaseExceptionGroup("client", [KeyboardInterrupt()])
+
+    monkeypatch.setattr(module, "bounded_smoke", interrupted)
+
+    with pytest.raises(BaseExceptionGroup):
+        module._serve(_context(module, tmp_path), tmp_path / "datacron.exe", tmp_path)
+
+
+def _workflow_steps() -> list[dict[str, Any]]:
+    job = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["windows-install"]
+    steps: list[dict[str, Any]] = job["steps"]
+    return steps
+
+
+def _silent_arguments(module: ModuleType, step: dict[str, Any]) -> Any:
+    """Parse the command of a step as the validator would, variables filled in."""
+    (line,) = [line for line in step["run"].splitlines() if "verify_windows_install.py --" in line]
+    command = line.split("verify_windows_install.py", 1)[1]
+    words = shlex.split(re.sub(r"\$\w+", "0" * 64, command))
+    parser = module._build_parser()
+    arguments = parser.parse_args(words)
+    module._validate_arguments(parser, arguments)
+    return arguments
+
+
+def _silent_steps() -> list[tuple[int, dict[str, Any]]]:
+    return [
+        (index, step)
+        for index, step in enumerate(_workflow_steps())
+        if "verify_windows_install.py --" in step.get("run", "")
+        and "--interactive" not in step["run"]
+    ]
+
+
+def test_the_silent_steps_together_run_every_silent_scenario() -> None:
+    module = _module()
+    run: list[str] = []
+
+    for _index, step in _silent_steps():
+        selected, _unavailable = module._select_scenarios(_silent_arguments(module, step))
+        run.extend(name for name, _run in selected)
+
+    every = [name for name, _run in module._SCENARIOS]
+    every += [name for name, _run, _required in module._OPTIONAL_SCENARIOS]
+    assert sorted(run) == sorted(every)
+
+
+def test_each_silent_step_is_followed_by_the_upload_of_what_it_kept() -> None:
+    module = _module()
+    steps = _workflow_steps()
+    silent = _silent_steps()
+
+    assert len(silent) == 2
+    for index, step in silent:
+        report = _silent_arguments(module, step).report
+        upload = steps[index + 1]
+        assert upload["uses"].startswith("actions/upload-artifact@")
+        assert upload["if"] == "always()"
+        assert upload["with"]["name"] == report.stem
+        assert upload["with"]["path"].split() == [report.name, f"{report.stem}-logs/"]
+        assert upload["with"]["retention-days"] == 7
+    assert steps[silent[0][0]]["id"] == "silent"
+    assert steps[silent[1][0]]["if"] == "${{ !cancelled() && steps.silent.outcome != 'skipped' }}"

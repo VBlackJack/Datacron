@@ -26,10 +26,13 @@ import pytest
 _ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _TIMEOUT_SECONDS: Final[int] = 90
 _FAKE_PWSH_PYTHON: Final[str] = """\
-if ($args[0] -eq '-c') { exit 0 }
-$dist = $args[[array]::IndexOf($args, '--distpath') + 1]
-$null = New-Item -ItemType Directory -Force $dist
-$exe = Join-Path $dist 'datacron.exe'
+if ($args[0] -eq '-c') {
+    if ($args[1] -like '*__version__*') { Write-Output '2026.0721.01' }
+    exit 0
+}
+$bundle = Join-Path $args[[array]::IndexOf($args, '--distpath') + 1] 'datacron'
+$null = New-Item -ItemType Directory -Force $bundle
+$exe = Join-Path $bundle 'datacron.exe'
 if (Test-Path $exe) { exit 3 }
 Set-Content -Path $exe -Value 'new'
 exit 0
@@ -90,16 +93,14 @@ def _assert_only_the_build_was_removed(repo: Path, output: Path, built: str) -> 
     assert not (repo / "build" / "pyinstaller" / "stale.toc").exists()
 
 
-@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is not installed")
-def test_powershell_clean_keeps_the_other_files_of_the_output_folder(tmp_path: Path) -> None:
-    repo, output = _sandbox(tmp_path, "build_installer.ps1")
-    (output / "datacron.exe").write_text("old", encoding="utf-8")
+def _powershell_build(
+    tmp_path: Path, repo: Path, output: Path, *options: str
+) -> subprocess.CompletedProcess[str]:
     fake = tmp_path / "fake-python.ps1"
     fake.write_text(_FAKE_PWSH_PYTHON, encoding="utf-8")
     pwsh = shutil.which("pwsh")
     assert pwsh is not None
-
-    process = subprocess.run(
+    return subprocess.run(
         [
             pwsh,
             "-NoProfile",
@@ -110,7 +111,7 @@ def test_powershell_clean_keeps_the_other_files_of_the_output_folder(tmp_path: P
             str(fake),
             "-OutputDir",
             str(output),
-            "-Clean",
+            *options,
         ],
         capture_output=True,
         text=True,
@@ -118,8 +119,37 @@ def test_powershell_clean_keeps_the_other_files_of_the_output_folder(tmp_path: P
         check=False,
     )
 
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is not installed")
+def test_powershell_clean_keeps_the_other_files_of_the_output_folder(tmp_path: Path) -> None:
+    repo, output = _sandbox(tmp_path, "build_installer.ps1")
+    # The one-file program of an earlier version of this script.
+    (output / "datacron.exe").write_text("old", encoding="utf-8")
+    (output / "datacron").mkdir()
+    (output / "datacron" / "datacron.exe").write_text("old", encoding="utf-8")
+
+    process = _powershell_build(tmp_path, repo, output, "-Clean")
+
     assert process.returncode == 0, process.stderr
-    _assert_only_the_build_was_removed(repo, output, "datacron.exe")
+    _assert_only_the_build_was_removed(repo, output, "datacron/datacron.exe")
+    assert not (output / "datacron.exe").exists()
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell 7 is not installed")
+@pytest.mark.parametrize("options", [(), ("-Clean",)])
+def test_powershell_refuses_a_datacron_folder_it_did_not_build(
+    tmp_path: Path, options: tuple[str, ...]
+) -> None:
+    """PyInstaller deletes the whole output folder: it must never be a person's."""
+    repo, output = _sandbox(tmp_path, "build_installer.ps1")
+    (output / "datacron").mkdir()
+    (output / "datacron" / "thesis.txt").write_text("keep", encoding="utf-8")
+
+    process = _powershell_build(tmp_path, repo, output, *options)
+
+    assert process.returncode == 1
+    assert (output / "datacron" / "thesis.txt").read_text(encoding="utf-8") == "keep"
+    assert not (output / "datacron" / "datacron.exe").exists()
 
 
 @pytest.mark.skipif(_git_bash() is None, reason="bash is not installed")

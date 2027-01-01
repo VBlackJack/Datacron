@@ -162,11 +162,13 @@ a copy** in the panel: see
 folder):
 
 - `datacron.exe`, the program itself (its folder is added to your user PATH);
+- `_internal-<version>\`, the Python runtime and the files the program loads. Each version has
+  its own folder, so `datacron.exe` does not work on its own: do not move or copy it alone;
 - `Datacron-Setup.exe`, a copy of the installer you ran. The
   [emergency copy](backup-and-transfer.md#take-everything-with-you-now-the-emergency-copy) puts it
   on the disk, for a computer with no internet;
 - `LICENSE.txt`, the Datacron licence (Apache 2.0), and `THIRD-PARTY-NOTICES.txt`, the
-  licence texts of the Python packages and native libraries bundled in `datacron.exe`;
+  licence texts of the Python packages and native libraries bundled with the program;
 - `ripgrep\rg.exe`, the upstream [ripgrep](https://github.com/BurntSushi/ripgrep) search tool
   that `search_regex` uses, kept in its own subfolder so it is not added to your PATH;
 - `ripgrep\THIRD-PARTY-NOTICES.txt`, the licence notices of ripgrep and of the libraries
@@ -175,6 +177,11 @@ folder):
 The ripgrep version is pinned. When the installer is built, the SHA-256 of the downloaded
 archive and of the extracted `rg.exe` are both checked against `ripgrep.lock`, and `rg.exe`
 must report the pinned version. Uninstalling removes all of these files.
+
+Older versions unpacked themselves into your temporary folder at each start, and a program
+that was stopped abruptly left its `_MEI...` folder there. This version creates none, and does
+not delete the old ones: other programs use the same names. To get the space back, restart the
+computer, then delete the `_MEI...` folders of `%TEMP%` before you open other programs.
 
 ## 2. About the vault
 
@@ -238,6 +245,21 @@ that Datacron is in use and must be closed to be updated:
 1. Keep **Automatically close the applications**.
 2. Continue with the button at the bottom of the window.
 3. After the installation, close your AI assistant completely, then open it again.
+
+The installer ends a Datacron that is still running from this folder, so a session left open
+during an update must be reopened. The folder of the previous version is removed at the end of
+the installation; if something still holds it, it stays until the next installation.
+
+Reinstalling the same version restores missing files, but keeps those already there, even a
+damaged one. If Datacron still does not start after a reinstall:
+
+1. Close your AI assistants completely.
+2. In the installation folder (`%LOCALAPPDATA%\Programs\Datacron` unless you picked another),
+   delete the `_internal-<version>` folder.
+3. Run the same installer again.
+
+Your notes and settings are not touched. If Windows refuses to delete the folder, restart the
+computer first.
 
 If you point at a **different vault**, setup first replaces the entries of your assistants, then
 removes the Datacron entries stored in the assistant settings files inside the previous folder.
@@ -322,7 +344,8 @@ blocks, removes
 `datacron.exe` from your user PATH, removes the `DATACRON_WRITE_PATHS` user environment
 variable when this installer created it (`/MACHINEWIDEWRITE` or the second write box) and
 nobody changed it since, then removes the program. **Your vault and your notes
-are never touched.**
+are never touched.** If an assistant was still open, part of an `_internal-<version>` folder can
+stay in the installation folder: delete it after a restart.
 
 ## 7. Verify
 

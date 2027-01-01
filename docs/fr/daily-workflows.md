@@ -123,11 +123,25 @@ résultat attendu absent ou une indexation non confirmée fait échouer la campa
 La CI Windows exige de vrais liens symboliques de fichier et dossier avant la suite
 complète. Le workflow `Runtime validation` se lance à la demande et sur les pull requests vers
 `main` qui touchent l'installeur, le validateur ou les chemins de code de ripgrep. Il
-construit le candidat deux fois (avec le ripgrep épinglé, puis avec `--no-ripgrep`),
-l'installe et le réinstalle sur une VM Windows hébergée jetable avec Python retiré du
+construit le programme sous forme de dossier, puis le même code sous la version inférieure
+`2000.0101.00`. Il en compile l'installeur candidat deux fois (avec le ripgrep épinglé, puis avec
+`--no-ripgrep`), l'installeur de version inférieure et deux constructions de test du candidat :
+l'une avec `/DRehearseFailure`, qui s'interrompt après avoir copié le programme, l'autre avec
+`--rehearse-rejection`, dont l'installeur refuse le programme qu'il vient de copier et doit
+remettre l'ancien en place. Il
+installe et réinstalle le candidat sur une VM Windows hébergée jetable avec Python retiré du
 PATH d'exécution, vérifie les hashes de configuration et de fixture, puis une connexion
 MCP fraîche. Les lancements manuels conservent aussi les benchmarks concurrents comme
 artefacts.
+
+La validation silencieuse tient en deux étapes d'un même job. La première exécute tous les
+scénarios silencieux sauf les deux mises à jour et publie `install-evidence.json` et le dossier
+`install-evidence-logs` dans l'artefact `install-evidence` ; la seconde exécute les deux mises à
+jour et publie `upgrade-evidence.json` et `upgrade-evidence-logs` dans `upgrade-evidence`. Les
+dossiers de journaux contiennent une copie de chaque journal de programme, à jour à environ une
+seconde près. Une limite interne à la machine ne peut pas agir quand la machine hébergée elle-même
+cesse de répondre : seule la limite du job met alors fin au lancement, et les artefacts déjà
+publiés restent.
 
 `scripts/verify_windows_install.py` exige simultanément `--allow-install` et
 `DATACRON_DISPOSABLE_MACHINE=1` et refuse une installation ou une clé de registre
@@ -147,6 +161,23 @@ silencieuse sans `/VAULT=`. Avec `--interactive`, d'autres scénarios cliquent �
 l'assistant visible ; choisir "Garder ma configuration Datacron actuelle" après avoir passé
 `/RESETCONFIG` en fait partie (`wizard_keep_after_resetconfig`). Pour un sous-ensemble, répéter
 `--only <scenario>`.
+
+Le premier scénario lance aussi un serveur avec un dossier temporaire à lui, le tue, et exige
+qu'aucun dossier `_MEI...` n'y reste.
+
+Deux scénarios mettent à jour une installation ; le workflow les exécute dans une étape à part
+et passe `--require-upgrade-scenarios` :
+
+- `upgrade_from_previous_installer` (`--previous-installer`, `--previous-sha256`) : on doit voir
+  la dernière version monofichier, téléchargée et comparée à un SHA-256 épinglé, laisser un
+  dossier `_MEI...` quand elle est tuée. Le candidat est ensuite installé par-dessus pendant
+  qu'un client relance sans cesse le serveur, réinstallé, rétrogradé, remis à jour puis
+  désinstallé. Les fichiers qu'une personne a ajoutés au dossier de l'application doivent rester.
+- `upgrade_between_runtime_folders` (`--older-installer`, `--failing-installer`,
+  `--rejecting-installer` et leurs `--older-sha256`, `--failing-sha256`, `--rejecting-sha256`) :
+  une mise à jour interrompue, et une mise à jour dont le nouveau programme est refusé, doivent
+  laisser l'ancienne version fonctionnelle, et une mise à jour avec `/NOCLOSEAPPLICATIONS` sur
+  un serveur lancé doit l'arrêter et ne laisser qu'un dossier de runtime.
 
 Deux scénarios de plus existent pour le ripgrep embarqué. Ils ne s'exécutent que si
 leurs entrées sont données (`--ripgrep-sha256` et `--ripgrep-notices-sha256`, ou

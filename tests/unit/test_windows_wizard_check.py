@@ -183,6 +183,7 @@ def test_interactive_runs_its_own_scenarios_and_leaves_the_silent_ones_alone() -
         "wizard_empty_notes_folder_refused",
         "wizard_keep_after_resetconfig",
         "wizard_update_reaches_the_folder_probe",
+        "wizard_cancel_on_first_page_changes_nothing",
         "wizard_update_keeps_the_folder_of_the_assistants",
         "wizard_unrecorded_memory_box_is_a_choice",
         "wizard_runbooks_outside_the_notes_refused",
@@ -709,6 +710,7 @@ def test_the_pictures_are_uploaded_with_the_evidence_of_the_wizard() -> None:
     assert upload["with"]["path"].split() == [
         "*-evidence.json",
         "install-interactive-evidence-pictures/",
+        "*-evidence-logs/",
     ]
 
 

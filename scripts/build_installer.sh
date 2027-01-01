@@ -17,6 +17,7 @@
 # Produces a single-file `datacron` binary bundling the CLI, its Python runtime,
 # and the packaged data files. Requires the `[build]` extra (PyInstaller):
 #   pip install -e ".[build]"
+# It stays one-file, unlike the Windows build: these platforms publish one binary.
 
 set -euo pipefail
 

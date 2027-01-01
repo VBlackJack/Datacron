@@ -45,8 +45,8 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact: datacron-windows-x64.exe
-            binary: dist/datacron.exe
+            artifact: datacron-windows-x64.zip
+            binary: dist/datacron/datacron.exe
           - os: macos-latest
             artifact: datacron-macos-arm64
             binary: dist/datacron
@@ -82,8 +82,16 @@ jobs:
       - name: Build standalone executable
         shell: bash
         run: |
+          # Windows ships one folder: a one-file program unpacks itself into the
+          # temporary folder at each start and leaves the copy when it is killed.
+          # sys.stdout.write: print would leave a carriage return in the name.
+          mode=(--onefile)
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            version="$(uv run --frozen --extra build python -c 'import sys, datacron; sys.stdout.write(datacron.__version__)')"
+            mode=(--onedir --contents-directory "_internal-$version")
+          fi
           uv run --frozen --extra build python -m PyInstaller \
-            --noconfirm --onefile --name datacron \
+            --noconfirm "${mode[@]}" --name datacron \
             --icon packaging/windows/datacron.ico \
             --collect-data datacron \
             --collect-submodules datacron \
@@ -299,7 +307,20 @@ jobs:
         shell: bash
         run: |
           mkdir -p out
-          cp "${{ matrix.binary }}" "out/${{ matrix.artifact }}"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # The ZIP holds one datacron folder: the program, its runtime folder and
+            # the notices. It is extracted elsewhere and run, as a user would.
+            stage="$RUNNER_TEMP/stage/datacron"
+            mkdir -p "$stage" "$RUNNER_TEMP/unzipped"
+            cp -r dist/datacron/. "$stage/"
+            cp LICENSE "$stage/LICENSE.txt"
+            cp packaging/THIRD-PARTY-NOTICES.txt "$stage/THIRD-PARTY-NOTICES.txt"
+            python -m zipfile -c "out/${{ matrix.artifact }}" "$stage"
+            python -m zipfile -e "out/${{ matrix.artifact }}" "$RUNNER_TEMP/unzipped"
+            "$RUNNER_TEMP/unzipped/datacron/datacron.exe" --version
+          else
+            cp "${{ matrix.binary }}" "out/${{ matrix.artifact }}"
+          fi
 
       - name: Upload build artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6

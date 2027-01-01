@@ -693,3 +693,18 @@ def test_invariant_gate_checks_the_server_version_first(
     monkeypatch.setattr(module, "_read_server_versions", lambda _path: ("0.0.0", "0.0.0"))
     assert module.main(argv) == 1
     assert commands == []
+
+
+def test_windows_publishes_a_zip_of_the_folder_after_the_installer_is_built() -> None:
+    job = _workflow("release.yml")["jobs"]["build"]
+    artifacts = {item["os"]: item["artifact"] for item in job["strategy"]["matrix"]["include"]}
+    names = [step.get("name") for step in job["steps"]]
+    stage = job["steps"][names.index("Stage artifact")]["run"]
+
+    assert artifacts["windows-latest"] == "datacron-windows-x64.zip"
+    assert names.index("Build Windows installer") < names.index("Stage artifact")
+    assert "-m zipfile -c" in stage
+    assert "-m zipfile -e" in stage
+    assert "LICENSE.txt" in stage
+    assert "THIRD-PARTY-NOTICES.txt" in stage
+    assert "--version" in stage

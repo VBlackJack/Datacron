@@ -304,6 +304,10 @@ protocole projet installés manuellement et les enregistrements projet d'autres 
 peuvent rester ; retire-les avec `datacron protocol uninstall` ou `datacron unregister` avant de
 désinstaller l'exécutable.
 
+Ferme d'abord tes assistants : les fichiers qu'un Datacron en cours utilise ne peuvent pas être
+supprimés, une partie d'un dossier `_internal-<version>` peut donc rester dans le dossier
+d'installation. Supprime-la après un redémarrage.
+
 ## Comment retrouver mes notes depuis une copie ?
 
 Branche la clé ou le disque, ou télécharge la copie sur l'ordinateur. Ouvre Datacron Companion, et

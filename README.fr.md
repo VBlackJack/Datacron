@@ -112,16 +112,19 @@ python -m pip install -e .
 ### Binaires autonomes
 
 Chaque [Release](https://github.com/VBlackJack/datacron/releases/latest) joint aussi un
-exécutable monofichier par plateforme, sans Python requis, et un fichier `SHA256SUMS` :
+téléchargement autonome par plateforme, sans Python requis, et un fichier `SHA256SUMS` :
 
 | Plateforme | Fichier |
 |---|---|
-| Windows (x64) | `datacron-windows-x64.exe` |
+| Windows (x64) | `datacron-windows-x64.zip` |
 | macOS (Apple silicon, arm64 uniquement) | `datacron-macos-arm64` |
 | Linux (x64) | `datacron-linux-x64` |
 
-Vérifie le téléchargement avec `SHA256SUMS` avant de le lancer. Le binaire embarque toute la CLI,
-y compris `datacron setup`.
+Vérifie le téléchargement avec `SHA256SUMS` avant de le lancer. Sous Windows, extrais le dossier
+`datacron` entier : `datacron.exe` a besoin du dossier `_internal-<version>` à côté de lui. Les
+deux autres sont des binaires uniques. Chacun embarque toute la CLI, y compris `datacron setup`.
+`datacron-windows-x64.exe` n'est plus publié ; un script qui le télécharge doit télécharger
+`datacron-windows-x64.zip` et extraire le dossier entier.
 
 ### Prérequis
 

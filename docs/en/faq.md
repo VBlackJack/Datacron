@@ -283,6 +283,9 @@ value is left unchanged. Project protocol blocks installed
 manually and project registrations for other vaults may remain; remove them with
 `datacron protocol uninstall` or `datacron unregister` before uninstalling the executable.
 
+Close your assistants first: the files a running Datacron uses cannot be deleted, so part of an
+`_internal-<version>` folder can stay in the installation folder. Delete it after a restart.
+
 ## How do I get my notes back from a copy?
 
 Plug in the stick or disk, or download the copy to the computer. Open Datacron Companion, and on the
