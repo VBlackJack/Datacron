@@ -132,6 +132,7 @@ def test_payload_version_rejects_a_missing_executable(tmp_path: Path) -> None:
         "/DPayloadVersionVerified=2026.0721.99",
         "/DRuntimePath=C:/evil",
         "-druntimepath=C:/evil",
+        "/DRuntimeFileCount=0",
     ],
 )
 def test_reserved_version_defines_cannot_be_overridden(argument: str) -> None:
@@ -214,6 +215,9 @@ def test_the_compiler_is_given_the_runtime_folder_beside_the_payload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     executable = _payload(tmp_path)
+    nested = tmp_path / "_internal-2026.0721.01" / "datacron"
+    nested.mkdir()
+    (nested / "data.json").write_bytes(b"{}")
     compiler = tmp_path / "ISCC.exe"
     compiler.write_bytes(b"placeholder")
     output = tmp_path / "Datacron-Setup.exe"
@@ -239,3 +243,5 @@ def test_the_compiler_is_given_the_runtime_folder_beside_the_payload(
 
     runtime = executable.resolve().parent / "_internal-2026.0721.01"
     assert f"/DRuntimePath={runtime}" in commands[-1]
+    # Every file of the runtime folder, subfolders included: setup counts them.
+    assert "/DRuntimeFileCount=2" in commands[-1]

@@ -27,6 +27,9 @@
 ; The payload is a one-folder build. Its runtime folder is named after the version,
 ; so that an update never writes into a folder a running program uses.
 #define RuntimeDirName "_internal-" + AppVersion
+#ifndef RuntimeFileCount
+  #error Compile through build_installer.py to count the files of the runtime folder
+#endif
 #ifndef RuntimePath
   #define RuntimePath ExtractFilePath(PayloadPath) + RuntimeDirName
 #endif
@@ -138,6 +141,8 @@ english.VaultQuoteRejected=The vault path must not contain a double quote charac
 english.SetupFailed=Datacron was installed, but the automatic setup did not finish. Close your AI assistants completely, then run this installer again.
 english.SetupLogLocation=Installer log: %1
 english.SetupRefused=Nothing was installed. Correct the problem above, then run the installer again.
+english.ProgramRejected=The new Datacron program was not installed completely, or does not start. The installation was not finished.
+english.ProgramRejectedNext=Close your AI assistants completely, then run this installer again and do not skip any file. An antivirus may be blocking one of them.
 english.SetupOutputTail=Last lines reported by datacron:
 english.OpenCompanion=Open Datacron Companion
 english.PathFailed=Datacron could not add its application folder to your user PATH.
@@ -190,6 +195,7 @@ english.ProgressConnect=Connecting your AI assistants.
 english.ProgressInstructions=Writing the memory instructions for your AI assistants.
 english.MemoryHidden=Your AI assistants do not see some memory notes written earlier: those notes are not in the memory folder they use. Nothing was deleted. The installer log names the folders: %1
 english.FinishedFailed=Datacron is installed, but its setup did not finish. Close your AI assistants completely, then run this installer again.
+english.FinishedProgramRejected=The new Datacron program could not be installed. Close your AI assistants completely, then run this installer again and do not skip any file.
 english.FinishedNoAssistant=Datacron is installed, but no AI assistant was found on this computer. Install one, then connect it in Datacron Companion, on the MCP Clients page.
 english.FinishedNoInstructions=Close your AI assistant completely, then open it again.%n%nThe memory instructions could not be written for every assistant. To add them, run "datacron protocol install --client all".
 english.CloseBeforeRemoval=Datacron is still running. Close your AI assistants and the Datacron control panel, then click OK. If they stay open, some files may stay on this computer.
@@ -325,6 +331,8 @@ var
   ProgramPath: String;
   SetAsidePath: String;
   PostInstallReached: Boolean;
+  { A file of the new program was skipped, or the program does not start. }
+  ProgramRejected: Boolean;
   VaultPage: TInputDirWizardPage;
   MemoryPage: TInputDirWizardPage;
   RunbookPage: TInputDirWizardPage;
@@ -1717,7 +1725,9 @@ procedure ShowFinishedText;
 var
   Name: String;
 begin
-  if SetupFailed then
+  if ProgramRejected then
+    Name := 'FinishedProgramRejected'
+  else if SetupFailed then
     Name := 'FinishedFailed'
   else if NoAssistantFound then
     Name := 'FinishedNoAssistant'
@@ -2605,10 +2615,71 @@ begin
   end;
 end;
 
+{ Files in a folder and its subfolders. }
+function CountFiles(const Folder: String): Integer;
+var
+  FindRec: TFindRec;
+begin
+  Result := 0;
+  if FindFirst(Folder + '\*', FindRec) then
+  try
+    repeat
+      if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+        Result := Result + 1
+      else if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        Result := Result + CountFiles(Folder + '\' + FindRec.Name);
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+{ The wizard offers to skip a file that fails to copy, and setup then carries on
+  to the end: nothing says the new program is there until it is looked at. The
+  version is compared because an older program may still hold the name. }
+function NewProgramIsComplete: Boolean;
+var
+  Path: String;
+  ResultCode: Integer;
+begin
+  Result := False;
+  Path := ExpandConstant('{app}\datacron.exe');
+  if not FileExists(Path) then
+  begin
+    Log('Datacron check: datacron.exe was not copied.');
+    Exit;
+  end;
+  if CountFiles(ExpandConstant('{app}\{#RuntimeDirName}')) < {#RuntimeFileCount} then
+  begin
+    Log('Datacron check: files are missing from {#RuntimeDirName}.');
+    Exit;
+  end;
+  Result := RunDatacronCaptured(Path, '--version', ResultCode) and (ResultCode = 0) and
+    (SetupOutputTail.IndexOf('datacron {#AppVersion}') >= 0);
+  if not Result then
+    Log('Datacron check: the new program does not answer with its version.');
+end;
+
+{ Put the previous program back now and keep its runtime folder. The end of setup
+  tries the rename again if it did not work here. }
+procedure RejectNewProgram;
+begin
+  ProgramRejected := True;
+  DeinitializeSetup;
+  if not FileExists(SetAsidePath) then
+    SetAsidePath := '';
+  ShowSetupError(CustomMessage('ProgramRejected'), CustomMessage('ProgramRejectedNext'));
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
     try
+      if not NewProgramIsComplete then
+      begin
+        RejectNewProgram;
+        Exit;
+      end;
       { Nothing is rolled back from here on: the previous program can go. }
       PostInstallReached := True;
       RemoveOldRuntimes;

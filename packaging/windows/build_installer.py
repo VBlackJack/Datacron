@@ -56,6 +56,7 @@ _RESERVED_ISCC_DEFINES: Final[tuple[str, ...]] = (
     "/dripgrepversionverified",
     "/dripgrepnoticespath",
     "/druntimepath",
+    "/druntimefilecount",
 )
 
 
@@ -358,11 +359,15 @@ def build_installer(
 
     print(f"[installer] Validated payload: {validated_output}", flush=True)
     resolved_payload = executable.expanduser().resolve()
+    runtime = runtime_folder(resolved_payload, app_version)
+    # Setup counts the installed files: a person can skip one that fails to copy.
+    runtime_files = sum(1 for path in runtime.rglob("*") if path.is_file())
     command = [
         str(compiler),
         f"/DAppVersion={app_version}",
         f"/DPayloadPath={resolved_payload}",
-        f"/DRuntimePath={runtime_folder(resolved_payload, app_version)}",
+        f"/DRuntimePath={runtime}",
+        f"/DRuntimeFileCount={runtime_files}",
         f"/DPayloadVersionVerified={app_version}",
         *ripgrep_defines,
         *additional_iscc_arguments,

@@ -1295,6 +1295,33 @@ def test_an_aborted_setup_puts_the_previous_program_back() -> None:
     assert step.index("RemoveOldRuntimes") < step.index("RunDatacronSetup")
 
 
+def test_the_previous_program_goes_only_once_the_new_one_is_seen_to_start() -> None:
+    """A person can skip a file that fails to copy: setup then reaches ssPostInstall."""
+    step = _routine_text("CurStepChanged")
+    check = step.index("if not NewProgramIsComplete then")
+    rejected = step.index("RejectNewProgram;")
+    assert check < rejected < step.index("Exit;", rejected)
+    assert step.index("Exit;", rejected) < step.index("PostInstallReached := True;")
+
+    complete = _routine_text("NewProgramIsComplete")
+    assert "FileExists(Path)" in complete
+    # A skipped runtime file may only be imported later: every one of them is counted.
+    assert "< {#RuntimeFileCount}" in complete
+    assert "RunDatacronCaptured(Path, '--version', ResultCode)" in complete
+    assert "(ResultCode = 0)" in complete
+    # The program left over from a failed rename answers too, with its own version.
+    assert "IndexOf('datacron {#AppVersion}')" in complete
+
+    reject = _routine_text("RejectNewProgram")
+    assert reject.index("DeinitializeSetup;") < reject.index("SetAsidePath := '';")
+    # Cleared only once the rename worked, so the end of setup can try it again.
+    assert "if not FileExists(SetAsidePath) then" in reject
+    assert "PostInstallReached" not in reject
+    assert "RemoveOldRuntimes" not in reject
+    assert "ShowSetupError(" in reject
+    assert "#ifndef RuntimeFileCount" in _source()
+
+
 def test_old_runtime_folders_are_renamed_before_they_are_deleted() -> None:
     """A folder in use refuses the rename, so a live program never loses files."""
     prune = _routine_text("RemoveOldRuntimes")
