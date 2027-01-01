@@ -170,12 +170,15 @@ sur **Retrouver mes notes depuis une copie** dans le panneau : voir
 autre dossier) :
 
 - `datacron.exe`, le programme lui-même (son dossier est ajouté à ton PATH utilisateur) ;
+- `_internal-<version>\`, le runtime Python et les fichiers que le programme charge. Chaque
+  version a son propre dossier : `datacron.exe` ne fonctionne donc pas seul, ne le déplace pas
+  et ne le copie pas sans ce dossier ;
 - `Datacron-Setup.exe`, une copie de l'installeur que tu as lancé. La
   [copie d'urgence](backup-and-transfer.md#tout-emporter-maintenant--la-copie-durgence) le met sur
   le disque, pour un ordinateur sans internet ;
 - `LICENSE.txt`, la licence de Datacron (Apache 2.0), et `THIRD-PARTY-NOTICES.txt`, les
-  textes de licence des paquets Python et des bibliothèques natives embarqués dans
-  `datacron.exe` ;
+  textes de licence des paquets Python et des bibliothèques natives livrés avec le
+  programme ;
 - `ripgrep\rg.exe`, l'outil de recherche [ripgrep](https://github.com/BurntSushi/ripgrep)
   officiel que `search_regex` utilise, rangé dans son propre sous-dossier pour ne pas être
   ajouté à ton PATH ;
@@ -185,6 +188,12 @@ autre dossier) :
 La version de ripgrep est épinglée. À la construction de l'installeur, le SHA-256 de l'archive
 téléchargée et celui de `rg.exe` extrait sont tous deux comparés à `ripgrep.lock`, et `rg.exe`
 doit annoncer la version épinglée. La désinstallation retire tous ces fichiers.
+
+Les versions précédentes se décompressaient dans ton dossier temporaire à chaque démarrage, et
+un programme arrêté brutalement y laissait son dossier `_MEI...`. Cette version n'en crée
+aucun, et ne supprime pas les anciens : d'autres programmes emploient les mêmes noms. Pour
+récupérer la place, redémarre l'ordinateur, puis supprime les dossiers `_MEI...` de `%TEMP%`
+avant d'ouvrir d'autres programmes.
 
 ## 2. Le choix du vault
 
@@ -252,6 +261,10 @@ pour être mis à jour :
 1. Garde **Arrêter les applications automatiquement**.
 2. Continue avec le bouton en bas de la fenêtre.
 3. Après l'installation, ferme complètement ton assistant IA, puis rouvre-le.
+
+L'installeur arrête un Datacron encore lancé depuis ce dossier : une session restée ouverte
+pendant une mise à jour doit donc être rouverte. Le dossier de la version précédente est retiré à
+la fin de l'installation ; si quelque chose le tient encore, il reste jusqu'à la suivante.
 
 Si tu pointes vers un **autre vault**, la configuration remplace d'abord les entrées de tes
 assistants, puis retire les entrées Datacron rangées dans les fichiers de réglages des assistants
@@ -342,7 +355,9 @@ conservés), retire les blocs d'instructions gérés par Datacron, retire `datac
 d'environnement utilisateur `DATACRON_WRITE_PATHS` quand cet installeur l'a créée
 (`/MACHINEWIDEWRITE` ou la seconde case d'écriture) et que personne ne l'a modifiée
 depuis, puis supprime le programme.
-**Ton vault et tes notes ne sont jamais touchés.**
+**Ton vault et tes notes ne sont jamais touchés.** Si un assistant était encore ouvert, une partie d'un dossier
+`_internal-<version>` peut rester dans le dossier d'installation : supprime-la après un
+redémarrage.
 
 ## 7. Vérifier
 

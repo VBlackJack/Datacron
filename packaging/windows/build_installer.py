@@ -32,11 +32,14 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
-_DEFAULT_PAYLOAD: Final[Path] = _REPO_ROOT / "dist" / "datacron.exe"
+_DEFAULT_PAYLOAD: Final[Path] = _REPO_ROOT / "dist" / "datacron" / "datacron.exe"
 _INSTALLER_SCRIPT: Final[Path] = Path(__file__).with_name("datacron-installer.iss")
 _INSTALLER_OUTPUT: Final[Path] = _REPO_ROOT / "dist-installer" / "Datacron-Setup.exe"
 _VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d{4}\.\d{4}\.\d{2}$")
 _PAYLOAD_VERSION_TIMEOUT_SECONDS: Final[int] = 30
+# The folder PyInstaller puts beside the executable, named after the version so
+# that an update never writes into a folder a running program uses.
+_RUNTIME_PREFIX: Final[str] = "_internal-"
 _RIPGREP_LOCK: Final[Path] = Path(__file__).with_name("ripgrep.lock")
 _RIPGREP_NOTICES: Final[Path] = Path(__file__).with_name("ripgrep-notices.txt")
 _RIPGREP_VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d+\.\d+\.\d+$")
@@ -52,6 +55,7 @@ _RESERVED_ISCC_DEFINES: Final[tuple[str, ...]] = (
     "/dripgreppath",
     "/dripgrepversionverified",
     "/dripgrepnoticespath",
+    "/druntimepath",
 )
 
 
@@ -84,13 +88,21 @@ def _validate_app_version(app_version: str) -> None:
         )
 
 
+def runtime_folder(executable: Path, app_version: str) -> Path:
+    """Return the folder that the executable of this version loads beside it."""
+    return executable.parent / f"{_RUNTIME_PREFIX}{app_version}"
+
+
 def validate_payload(executable: Path, app_version: str) -> str:
-    """Return the payload version output after an exact AppVersion match."""
+    """Return the payload version output after an exact AppVersion match.
+
+    The payload is a one-folder build: its runtime folder must be beside it.
+    """
     _validate_app_version(app_version)
     if not executable.is_file():
         raise InstallerBuildError(
             f"Installer payload is missing: {executable}. "
-            "Rebuild dist/datacron.exe before compiling the installer."
+            "Rebuild dist/datacron/datacron.exe before compiling the installer."
         )
 
     try:
@@ -105,7 +117,7 @@ def validate_payload(executable: Path, app_version: str) -> str:
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise InstallerBuildError(
             f"Could not execute installer payload '{executable}': {exc}. "
-            "Rebuild dist/datacron.exe before compiling the installer."
+            "Rebuild dist/datacron/datacron.exe before compiling the installer."
         ) from exc
 
     expected_output = f"datacron {app_version}"
@@ -115,14 +127,21 @@ def validate_payload(executable: Path, app_version: str) -> str:
         suffix = f" Output: {diagnostic}" if diagnostic else ""
         raise InstallerBuildError(
             f"Installer payload version check failed with exit code "
-            f"{completed.returncode}.{suffix} Rebuild dist/datacron.exe before "
+            f"{completed.returncode}.{suffix} Rebuild dist/datacron/datacron.exe before "
             "compiling the installer."
         )
     if actual_output != expected_output:
         displayed_output = actual_output or "<empty>"
         raise InstallerBuildError(
             f"Installer payload version mismatch: expected '{expected_output}', "
-            f"got '{displayed_output}'. Rebuild dist/datacron.exe before "
+            f"got '{displayed_output}'. Rebuild dist/datacron/datacron.exe before "
+            "compiling the installer."
+        )
+    runtime = runtime_folder(executable, app_version)
+    if not runtime.is_dir() or not any(runtime.iterdir()):
+        raise InstallerBuildError(
+            f"Installer payload has no runtime folder: {runtime} is missing or empty. "
+            "Rebuild dist/datacron/datacron.exe as a one-folder build before "
             "compiling the installer."
         )
     return actual_output
@@ -343,6 +362,7 @@ def build_installer(
         str(compiler),
         f"/DAppVersion={app_version}",
         f"/DPayloadPath={resolved_payload}",
+        f"/DRuntimePath={runtime_folder(resolved_payload, app_version)}",
         f"/DPayloadVersionVerified={app_version}",
         *ripgrep_defines,
         *additional_iscc_arguments,
@@ -362,7 +382,7 @@ def build_installer(
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Validate dist/datacron.exe and build the Windows installer."
+        description="Validate dist/datacron/datacron.exe and build the Windows installer."
     )
     parser.add_argument("--app-version", required=True, help="Expected YYYY.MMDD.XX version.")
     parser.add_argument(

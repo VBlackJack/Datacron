@@ -492,13 +492,13 @@ Pour la suite, passe au [guide utilisateur](user-guide.md).
 
 ## Construire l'exécutable autonome (optionnel)
 
-Pour distribuer Datacron à des utilisateurs sans Python, un exécutable autonome (un seul
-fichier) se construit avec PyInstaller :
+Pour distribuer Datacron à des utilisateurs sans Python, un programme autonome se construit
+avec PyInstaller :
 
 ```powershell
 # Windows
 pip install -e ".[build]"
-./scripts/build_installer.ps1        # produit dist/datacron.exe
+./scripts/build_installer.ps1        # produit dist/datacron/ (datacron.exe et son dossier de runtime)
 ```
 
 ```bash
@@ -508,18 +508,24 @@ pip install -e ".[build]"
 ```
 
 Le binaire embarque la CLI complète (dont `datacron setup`) et ses données packagées ; il ne
-requiert aucun Python installé. `dist/` et `build/` ne sont pas versionnés. Contexte : ADR-017
+requiert aucun Python installé. Sous Windows, le build est un dossier, `datacron.exe` avec
+`_internal-<version>\` à côté : un programme monofichier se décompresse dans `%TEMP%` à chaque
+démarrage et y laisse cette copie quand il est tué. Sous Linux et macOS, c'est un seul fichier.
+`dist/` et `build/` ne sont pas versionnés. Contexte : ADR-017
 dans [l'architecture](architecture.md).
 
 ### Binaires autonomes
 
-Chaque Release GitHub joint aussi les exécutables précompilés, inutile donc de les construire :
-`datacron-windows-x64.exe`, `datacron-macos-arm64` (Apple silicon uniquement) et
-`datacron-linux-x64`, avec un fichier `SHA256SUMS` pour vérifier le téléchargement.
+Chaque Release GitHub joint aussi les programmes précompilés, inutile donc de les construire :
+`datacron-windows-x64.zip`, `datacron-macos-arm64` (Apple silicon uniquement) et
+`datacron-linux-x64`, avec un fichier `SHA256SUMS` pour vérifier le téléchargement. Extrais le
+dossier `datacron` entier du ZIP et garde `datacron.exe` avec son dossier `_internal-<version>`.
+Extraire une nouvelle version par-dessus une ancienne laisse le dossier `_internal-<version>`
+précédent, que tu peux supprimer.
 
 ### Construire l'installeur Windows
 
-Reconstruis `dist/datacron.exe` avant chaque compilation locale de l'installeur, puis utilise le
+Reconstruis `dist/datacron/` avant chaque compilation locale de l'installeur, puis utilise le
 même wrapper fail-closed que la CI :
 
 ```powershell
@@ -535,9 +541,10 @@ corresponde à son entrée `exe_sha256`, et exactement une des deux options est
 requise. `scripts/generate_ripgrep_notices.py` régénère `ripgrep-notices.txt` quand l'épinglage
 change.
 
-Le wrapper exécute `dist/datacron.exe --version`, exige une correspondance exacte avec la
-version demandée pour l'installeur et transmet un `/DPayloadPath` réservé à Inno Setup
-avant de lancer la compilation. Sous Linux, `scripts/build_installer.sh` efface et vérifie
+Le wrapper exécute `dist/datacron/datacron.exe --version`, exige une correspondance exacte avec
+la version demandée pour l'installeur et un dossier `_internal-<version>` non vide à côté, puis
+transmet les `/DPayloadPath` et `/DRuntimePath` réservés à Inno Setup avant de lancer la
+compilation. Sous Linux, `scripts/build_installer.sh` efface et vérifie
 le drapeau de pile exécutable (`PT_GNU_STACK`) via `scripts/clear_execstack.py`. Un
 exécutable absent ou périmé arrête la compilation avec une erreur explicite. La compilation
 ISCC directe est volontairement refusée par le fichier `.iss` afin que les builds locaux et CI

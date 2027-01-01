@@ -16,13 +16,19 @@
   #error AppVersion must be provided with ISCC /DAppVersion=<version>
 #endif
 #ifndef PayloadVersionVerified
-  #error Compile through build_installer.py to validate dist/datacron.exe first
+  #error Compile through build_installer.py to validate dist/datacron/datacron.exe first
 #endif
 #if !SameStr(AppVersion, PayloadVersionVerified)
-  #error AppVersion does not match the validated dist/datacron.exe version
+  #error AppVersion does not match the validated dist/datacron/datacron.exe version
 #endif
 #ifndef PayloadPath
-  #define PayloadPath "..\..\dist\datacron.exe"
+  #define PayloadPath "..\..\dist\datacron\datacron.exe"
+#endif
+; The payload is a one-folder build. Its runtime folder is named after the version,
+; so that an update never writes into a folder a running program uses.
+#define RuntimeDirName "_internal-" + AppVersion
+#ifndef RuntimePath
+  #define RuntimePath ExtractFilePath(PayloadPath) + RuntimeDirName
 #endif
 ; Optional bundled ripgrep: build_installer.py defines both symbols together
 ; after validating rg.exe --version and SHA-256 against packaging/windows/ripgrep.lock.
@@ -36,7 +42,7 @@
 #endif
 
 ; Direct ISCC compilation is intentionally blocked above. The shared local and
-; CI wrapper validates dist/datacron.exe --version before supplying the proof.
+; CI wrapper validates dist/datacron/datacron.exe --version before supplying the proof.
 
 [Setup]
 AppId=Datacron
@@ -61,6 +67,8 @@ OutputDir=..\..\dist-installer
 OutputBaseFilename=Datacron-Setup
 Compression=lzma2/max
 SolidCompression=yes
+; File dates are compared for the runtime folder: a clock change must not distort them.
+TimeStampsInUTC=yes
 WizardStyle=modern
 SetupLogging=yes
 CloseApplications=force
@@ -194,8 +202,17 @@ Type: files; Name: "{app}\ripgrep\THIRD-PARTY-NOTICES.txt"
 Type: dirifempty; Name: "{app}\ripgrep"
 #endif
 
+[UninstallDelete]
+; What an interrupted update may leave. The runtime folders themselves are removed
+; through the uninstall log, which accumulates across versions.
+Type: files; Name: "{app}\datacron.exe.setup-old*"
+Type: filesandordirs; Name: "{app}\_internal-????.????.??.old"
+
 [Files]
-Source: "{#PayloadPath}"; DestDir: "{app}"; DestName: "datacron.exe"; Flags: ignoreversion
+; Order matters: datacron.exe comes last, so that the installed version stays
+; complete until everything the new one needs is on the disk. A same-version
+; reinstall skips identical runtime files, which a running program may hold.
+Source: "{#RuntimePath}\*"; DestDir: "{app}\{#RuntimeDirName}"; Flags: ignoreversion comparetimestamp recursesubdirs createallsubdirs
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
 #ifdef RipgrepPath
@@ -206,6 +223,12 @@ Source: "{#RipgrepNoticesPath}"; DestDir: "{app}\ripgrep"; DestName: "THIRD-PART
 ; The installer keeps a copy of itself: the emergency copy puts it on the disk, for a computer
 ; with no network. The uninstaller removes it with the other files.
 Source: "{srcexe}"; DestDir: "{app}"; DestName: "Datacron-Setup.exe"; Flags: external ignoreversion; Check: InstallerRunsFromElsewhere
+Source: "{#PayloadPath}"; DestDir: "{app}"; DestName: "datacron.exe"; Flags: ignoreversion; BeforeInstall: SetAsideInstalledProgram
+#ifdef RehearseFailure
+; Test builds only: a folder of this name in {app} makes the copy fail after
+; datacron.exe, which is how the validator rehearses an update that aborts.
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "rehearsal-failure"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{group}\Datacron Companion"; Filename: "{app}\datacron.exe"; Parameters: "{code:CompanionShortcutParameters}"
@@ -253,6 +276,23 @@ const
   { The folder probe runs under its own name, so that a run that never answers
     can be ended without touching any other datacron. }
   ProbeExecutable = 'datacron-folder-probe.exe';
+  { The installed program is renamed aside during an update. The suffix is one
+    nobody types by hand: these files are deleted without asking. }
+  SetAsideSuffix = '.setup-old';
+  SetAsideNames = 9;
+  SetAsideAttempts = 10;
+  SetAsideRetryMs = 300;
+  TerminateWaitMs = 5000;
+  SnapshotProcesses = $00000002;
+  ProcessTerminateAccess = $00000001;
+  ProcessQueryLimitedAccess = $00001000;
+  SynchronizeAccess = $00100000;
+  LongPathChars = 1024;
+  { _internal-YYYY.MMDD.XX }
+  RuntimePrefix = '_internal-';
+  RuntimeNameChars = 22;
+  RetiredSuffix = '.old';
+  ReparsePointAttribute = $400;
   ProbeTimeoutMs = 30000;
   ProbePollMs = 100;
   RunbooksSubfolder = '_runbooks';
@@ -266,7 +306,25 @@ const
   InvalidHandle = -1;
   FinalPathChars = 1024;
 
+type
+  TSetupProcessEntry = record
+    dwSize: DWORD;
+    cntUsage: DWORD;
+    th32ProcessID: DWORD;
+    th32DefaultHeapID: DWORD;
+    th32ModuleID: DWORD;
+    cntThreads: DWORD;
+    th32ParentProcessID: DWORD;
+    pcPriClassBase: Longint;
+    dwFlags: DWORD;
+    szExeFile: array[0..259] of Char;
+  end;
+
 var
+  { Full paths, filled only once the installed program was renamed aside. }
+  ProgramPath: String;
+  SetAsidePath: String;
+  PostInstallReached: Boolean;
   VaultPage: TInputDirWizardPage;
   MemoryPage: TInputDirWizardPage;
   RunbookPage: TInputDirWizardPage;
@@ -321,6 +379,222 @@ function GetFinalPathNameByHandleW(
 
 function CloseHandle(ObjectHandle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
+
+function CreateToolhelp32Snapshot(Flags, ProcessId: DWORD): THandle;
+  external 'CreateToolhelp32Snapshot@kernel32.dll stdcall';
+function Process32FirstW(Snapshot: THandle; var Entry: TSetupProcessEntry): BOOL;
+  external 'Process32FirstW@kernel32.dll stdcall';
+function Process32NextW(Snapshot: THandle; var Entry: TSetupProcessEntry): BOOL;
+  external 'Process32NextW@kernel32.dll stdcall';
+function OpenProcess(Access: DWORD; Inherit: BOOL; ProcessId: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function QueryFullProcessImageNameW(Process: THandle; Flags: DWORD; ExeName: String;
+  var Size: DWORD): BOOL;
+  external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function TerminateProcess(Process: THandle; ExitCode: DWORD): BOOL;
+  external 'TerminateProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function GetLongPathNameW(ShortPath, LongPath: String; Size: DWORD): DWORD;
+  external 'GetLongPathNameW@kernel32.dll stdcall';
+
+function LongPathName(const Path: String): String;
+var
+  Buffer: String;
+  Size: DWORD;
+begin
+  Result := Path;
+  SetLength(Buffer, LongPathChars);
+  Size := GetLongPathNameW(Path, Buffer, LongPathChars);
+  if (Size > 0) and (Size < LongPathChars) then
+    Result := Copy(Buffer, 1, Size);
+end;
+
+function SameProgram(const Image, Path: String): Boolean;
+begin
+  Result := (Path <> '') and
+    (CompareText(LongPathName(Image), LongPathName(Path)) = 0);
+end;
+
+{ End the processes that run one of these two files, matched by full path: a
+  Datacron installed anywhere else is left alone. A process that survives the
+  swap of datacron.exe reopens it at every late import and reads the new file at
+  old offsets, so it is ended rather than left half working. Windows reports the
+  new name of a renamed program. }
+procedure EndProgramsAt(const First, Second: String);
+var
+  Snapshot, Process: THandle;
+  Entry: TSetupProcessEntry;
+  Found: BOOL;
+  Image: String;
+  Size: DWORD;
+begin
+  Snapshot := CreateToolhelp32Snapshot(SnapshotProcesses, 0);
+  if Snapshot = InvalidHandle then
+    Exit;
+  Entry.dwSize := SizeOf(Entry);
+  Found := Process32FirstW(Snapshot, Entry);
+  while Found do
+  begin
+    Process := OpenProcess(
+      ProcessTerminateAccess or ProcessQueryLimitedAccess or SynchronizeAccess,
+      False, Entry.th32ProcessID);
+    if Process <> 0 then
+    begin
+      SetLength(Image, LongPathChars);
+      Size := LongPathChars;
+      if QueryFullProcessImageNameW(Process, 0, Image, Size) then
+      begin
+        Image := Copy(Image, 1, Size);
+        if SameProgram(Image, First) or SameProgram(Image, Second) then
+        begin
+          Log('Datacron update: ending process ' + IntToStr(Entry.th32ProcessID) + '.');
+          TerminateProcess(Process, 1);
+          WaitForSingleObject(Process, TerminateWaitMs);
+        end;
+      end;
+      CloseHandle(Process);
+    end;
+    Found := Process32NextW(Snapshot, Entry);
+  end;
+  CloseHandle(Snapshot);
+end;
+
+function SetAsideName(const Path: String; const Number: Integer): String;
+begin
+  Result := Path + SetAsideSuffix;
+  if Number > 1 then
+    Result := Result + '-' + IntToStr(Number);
+end;
+
+{ Rename the installed program aside, running or not: a client may start it at
+  any moment, and a renamed program cannot be started. The new datacron.exe is
+  then a new file, which the rollback of an aborted setup removes. A failed
+  rename is left to the copy and its usual retry. }
+procedure SetAsideInstalledProgram;
+var
+  Path, Candidate: String;
+  Attempt, Number: Integer;
+begin
+  Path := ExpandConstant('{app}\datacron.exe');
+  if not FileExists(Path) then
+    Exit;
+  Candidate := '';
+  for Number := SetAsideNames downto 1 do
+  begin
+    DeleteFile(SetAsideName(Path, Number));
+    if not FileExists(SetAsideName(Path, Number)) then
+      Candidate := SetAsideName(Path, Number);
+  end;
+  if Candidate = '' then
+  begin
+    Log('Datacron update: no free name to set the program aside.');
+    Exit;
+  end;
+  for Attempt := 1 to SetAsideAttempts do
+  begin
+    if RenameFile(Path, Candidate) then
+    begin
+      ProgramPath := Path;
+      SetAsidePath := Candidate;
+      Break;
+    end;
+    EndProgramsAt(Path, '');
+    Sleep(SetAsideRetryMs);
+  end;
+  if SetAsidePath = '' then
+    Log('Datacron update: the program could not be renamed aside.');
+  EndProgramsAt(Path, SetAsidePath);
+end;
+
+{ Also runs when setup ends before a folder is chosen, so the application folder
+  constant is never expanded here. The rollback has already removed what setup
+  added; the previous program is renamed back over whatever is left. }
+procedure DeinitializeSetup;
+begin
+  if SetAsidePath = '' then
+    Exit;
+  if PostInstallReached then
+    Exit;
+  if FileExists(ProgramPath) then
+  begin
+    EndProgramsAt(ProgramPath, '');
+    DeleteFile(ProgramPath);
+  end;
+  if RenameFile(SetAsidePath, ProgramPath) then
+    Log('Datacron update: the previous program was put back.')
+  else
+    Log('Datacron update: the previous program could not be put back from ' + SetAsidePath);
+end;
+
+function IsRuntimeName(const Name: String): Boolean;
+var
+  Index: Integer;
+begin
+  Result := (Length(Name) = RuntimeNameChars) and (Pos(RuntimePrefix, Name) = 1);
+  if not Result then
+    Exit;
+  for Index := Length(RuntimePrefix) + 1 to RuntimeNameChars do
+    if (Index = 15) or (Index = 20) then
+      Result := Result and (Name[Index] = '.')
+    else
+      Result := Result and (Name[Index] >= '0') and (Name[Index] <= '9');
+end;
+
+{ After an update: delete the program set aside and the runtime folders of other
+  versions. A folder is renamed first, which Windows refuses while a program uses
+  a file in it, so a running program never loses part of its files. Failures only
+  leave a line in the log: the next update tries again. }
+procedure RemoveOldRuntimes;
+var
+  App, Name, Renamed: String;
+  FindRec: TFindRec;
+  Names: TStringList;
+  Index: Integer;
+begin
+  App := ExpandConstant('{app}');
+  for Index := 1 to SetAsideNames do
+  begin
+    Name := SetAsideName(App + '\datacron.exe', Index);
+    if FileExists(Name) and (not DeleteFile(Name)) then
+      Log('Datacron update: could not delete ' + Name);
+  end;
+  Names := TStringList.Create;
+  try
+    if FindFirst(App + '\' + RuntimePrefix + '*', FindRec) then
+    try
+      repeat
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+           ((FindRec.Attributes and ReparsePointAttribute) = 0) then
+          Names.Add(FindRec.Name);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+    for Index := 0 to Names.Count - 1 do
+    begin
+      Name := Names[Index];
+      Renamed := '';
+      if IsRuntimeName(Name) and (CompareText(Name, '{#RuntimeDirName}') <> 0) then
+      begin
+        if RenameFile(App + '\' + Name, App + '\' + Name + RetiredSuffix) then
+          Renamed := App + '\' + Name + RetiredSuffix
+        else
+          Log('Datacron update: ' + Name + ' is in use and stays.');
+      end
+      else if (Length(Name) = RuntimeNameChars + Length(RetiredSuffix)) and
+              IsRuntimeName(Copy(Name, 1, RuntimeNameChars)) and
+              (CompareText(Copy(Name, RuntimeNameChars + 1, Length(RetiredSuffix)),
+                RetiredSuffix) = 0) then
+        Renamed := App + '\' + Name;
+      if Renamed <> '' then
+        if not DelTree(Renamed, True, True, True) then
+          Log('Datacron update: could not delete all of ' + Renamed);
+    end;
+  finally
+    Names.Free;
+  end;
+end;
 
 { False when this installer is the kept copy itself: a file cannot be copied over itself. }
 function InstallerRunsFromElsewhere: Boolean;
@@ -1097,6 +1371,7 @@ function ReadAssistantFolders(var Folder, Memory, Writable: String): Boolean;
 var
   Answer: TArrayOfString;
   Probe: String;
+  Unpacked: String;
   OutputFile: String;
   DoneFile: String;
   Command: String;
@@ -1109,14 +1384,20 @@ begin
   try
     try
       ProbePage.Animate;
-      ExtractTemporaryFile('datacron.exe');
-      Probe := ExpandConstant('{tmp}\') + ProbeExecutable;
+      { The runtime folder first: the solid stream holds it before the program.
+        The names keep the application constant as written, under the temporary
+        folder of setup. }
+      ExtractTemporaryFiles('{app}\{#RuntimeDirName}\*');
+      ProbePage.Animate;
+      ExtractTemporaryFiles('{app}\datacron.exe');
+      Unpacked := ExpandConstant('{tmp}\') + '{app}\';
+      Probe := Unpacked + ProbeExecutable;
       OutputFile := ExpandConstant('{tmp}\folder-probe.txt');
       DoneFile := ExpandConstant('{tmp}\folder-probe.done');
       Command := QuotedArgument(Probe) + ' installer-probe > ' + QuotedArgument(OutputFile) +
         ' && (> ' + QuotedArgument(DoneFile) + ' echo ok)' +
         ' || (> ' + QuotedArgument(DoneFile) + ' echo failed)';
-      if (not RenameFile(ExpandConstant('{tmp}\datacron.exe'), Probe)) or
+      if (not RenameFile(Unpacked + 'datacron.exe', Probe)) or
          (not Exec(
            ExpandConstant('{cmd}'),
            '/s /c "' + Command + '"',
@@ -2328,6 +2609,9 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
     try
+      { Nothing is rolled back from here on: the previous program can go. }
+      PostInstallReached := True;
+      RemoveOldRuntimes;
       RunDatacronSetup;
     finally
       HideProgress;

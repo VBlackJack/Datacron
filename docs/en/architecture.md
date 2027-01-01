@@ -341,14 +341,23 @@ that case remains inside the accepted limit above.
 
 ### ADR-017 - Standalone installer (.exe) alongside PyPI/pipx
 Revises ADR-011. In addition to PyPI/pipx distribution (the primary channel, still recommended
-for Python environments), Datacron ships a **standalone executable** built with PyInstaller
-(`--onefile`) for users without Python. The `datacron setup` command (guided path: init,
+for Python environments), Datacron ships a **standalone program** built with PyInstaller
+for users without Python. The `datacron setup` command (guided path: init,
 index and client config, with location choices) stays the installation entry point; the
 binary bundles it. Reproducible build via `scripts/build_installer.ps1` (Windows) and `scripts/build_installer.sh`
 (Unix), behind the optional `[build]` dependency. Packaged reliability evidence
 (`reliability_evidence.json`) is included via `--collect-data`.
 Accepted cost: multi-OS builds and a binary of a few tens of MB. `dist/` and `build/` stay out of version
 control.
+On Windows the build is a folder (`--onedir`) whose runtime folder is named after the version
+(`--contents-directory _internal-<version>`). A one-file program unpacks itself into `%TEMP%` at
+each start, and MCP clients end their servers abruptly, so each session left a copy of about
+39 MB behind. With a versioned folder an update never writes into a folder that the installed
+version uses, and `datacron.exe`, copied last, is the only switch. The installer renames the old
+program aside, ends what still runs it (a surviving process would read the new executable at old
+offsets), restores it when setup aborts, and removes the other runtime folders afterwards.
+Linux and macOS stay one-file: the problem was measured on Windows, and their published asset
+is one binary. A killed process can still leave a folder in the temporary directory there.
 Rejected: pipx-only distribution (excludes users without Python); Docker as an end-user
 channel (uid/gid friction for a file-local tool).
 

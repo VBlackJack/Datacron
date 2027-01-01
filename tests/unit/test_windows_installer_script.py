@@ -778,7 +778,14 @@ def test_an_update_asks_before_moving_the_assistants_back_to_an_older_folder() -
 def test_the_folder_probe_changes_nothing_when_it_cannot_answer() -> None:
     probe = _routine_text("ReadAssistantFolders")
 
-    assert "ExtractTemporaryFile('datacron.exe')" in probe
+    # One file of the one-folder program does not start: its runtime comes with it,
+    # first, since the solid stream holds it before the executable.
+    runtime = probe.index("ExtractTemporaryFiles('{app}\\{#RuntimeDirName}\\*')")
+    assert runtime < probe.index("ProbePage.Animate", runtime)
+    assert probe.index("ProbePage.Animate", runtime) < probe.index(
+        "ExtractTemporaryFiles('{app}\\datacron.exe')"
+    )
+    assert "ExtractTemporaryFile(" not in probe
     assert "Trim(String(Status)) <> 'ok'" in probe
     assert "' installer-probe > '" in probe
     assert "except" in probe
@@ -1039,7 +1046,19 @@ def test_the_validator_knows_both_ripgrep_scenarios_without_changing_the_others(
     assert set(optional) == {
         "bundled_ripgrep_used",
         "no_ripgrep_overlay_removes_bundled_copy",
+        "upgrade_from_previous_installer",
+        "upgrade_between_runtime_folders",
     }
+    assert optional["upgrade_from_previous_installer"] == (
+        "--previous-installer",
+        "--previous-sha256",
+    )
+    assert optional["upgrade_between_runtime_folders"] == (
+        "--older-installer",
+        "--older-sha256",
+        "--failing-installer",
+        "--failing-sha256",
+    )
     assert not set(optional) & {name for name, _run in module._SCENARIOS}
     assert optional["bundled_ripgrep_used"] == ("--ripgrep-sha256", "--ripgrep-notices-sha256")
     assert optional["no_ripgrep_overlay_removes_bundled_copy"] == (
@@ -1090,6 +1109,8 @@ def test_missing_inputs_leave_the_ripgrep_scenarios_out_of_the_run() -> None:
     assert set(unavailable) == {
         "bundled_ripgrep_used",
         "no_ripgrep_overlay_removes_bundled_copy",
+        "upgrade_from_previous_installer",
+        "upgrade_between_runtime_folders",
     }
 
 
@@ -1222,3 +1243,135 @@ def test_a_waiting_request_is_named_and_survives_the_folder_of_the_assistants() 
     read = adopt.index("StillWaiting := WriteRequestPending and WritePage.Values[0];")
     assert read < adopt.index("InitialWriteEnabled := ")
     assert adopt.count("WritePage.Values[0] := True;") == 1
+
+
+def _file_entries() -> list[str]:
+    shipped = _section(_source(), "Files").split("#ifdef RehearseFailure")[0]
+    return [line for line in shipped.splitlines() if "Source:" in line]
+
+
+def test_the_program_is_copied_after_everything_it_needs() -> None:
+    """Until datacron.exe is replaced, the installed version stays complete."""
+    entries = _file_entries()
+    runtime = entries[0]
+
+    assert 'Source: "{#RuntimePath}\\*"; DestDir: "{app}\\{#RuntimeDirName}"' in runtime
+    for flag in ("ignoreversion", "comparetimestamp", "recursesubdirs", "createallsubdirs"):
+        assert flag in runtime
+    assert 'DestName: "datacron.exe"' in entries[-1]
+    assert "BeforeInstall: SetAsideInstalledProgram" in entries[-1]
+    assert "TimeStampsInUTC=yes" in _section(_source(), "Setup")
+    assert '#define RuntimeDirName "_internal-" + AppVersion' in _source()
+
+
+def test_the_installed_program_is_always_renamed_aside_and_its_processes_ended() -> None:
+    aside = _routine_text("SetAsideInstalledProgram")
+
+    # Whether it runs or not: a client may start it between any check and the copy.
+    assert "InstalledProgramIsRunning" not in aside
+    assert "for Attempt := 1 to SetAsideAttempts do" in aside
+    assert "RenameFile(Path, Candidate)" in aside
+    assert "EndProgramsAt(Path, SetAsidePath)" in aside
+    ended = _routine_text("EndProgramsAt")
+    assert "QueryFullProcessImageNameW" in _source()
+    assert "TerminateProcess(" in ended
+    assert "SameProgram(" in ended
+    assert "szExeFile" not in ended, "processes are matched by full path, never by name"
+    assert "CompareText(" in _routine_text("SameProgram")
+
+
+def test_an_aborted_setup_puts_the_previous_program_back() -> None:
+    restore = _routine_text("DeinitializeSetup")
+
+    # Setup also ends before a folder is chosen, where {app} raises an error.
+    assert "{app}" not in restore
+    assert restore.index("if SetAsidePath = '' then") < restore.index("FileExists(")
+    assert restore.index("if PostInstallReached then") < restore.index("DeleteFile(ProgramPath)")
+    assert restore.index("DeleteFile(ProgramPath)") < restore.index(
+        "RenameFile(SetAsidePath, ProgramPath)"
+    )
+    step = _routine_text("CurStepChanged")
+    assert step.index("PostInstallReached := True;") < step.index("RemoveOldRuntimes")
+    assert step.index("RemoveOldRuntimes") < step.index("RunDatacronSetup")
+
+
+def test_old_runtime_folders_are_renamed_before_they_are_deleted() -> None:
+    """A folder in use refuses the rename, so a live program never loses files."""
+    prune = _routine_text("RemoveOldRuntimes")
+
+    assert prune.index("RenameFile(") < prune.index("DelTree(Renamed")
+    assert "CompareText(Name, '{#RuntimeDirName}')" in prune
+    assert "ReparsePointAttribute" in prune
+    assert "IsRuntimeName(" in prune
+    assert ".bak" not in prune
+
+
+def test_uninstall_removes_only_the_leftovers_of_an_update() -> None:
+    entries = [
+        line
+        for line in _section(_source(), "UninstallDelete").splitlines()
+        if line.startswith("Type:")
+    ]
+
+    assert entries == [
+        'Type: files; Name: "{app}\\datacron.exe.setup-old*"',
+        'Type: filesandordirs; Name: "{app}\\_internal-????.????.??.old"',
+    ]
+
+
+def test_the_rehearsal_failure_exists_only_in_a_test_build() -> None:
+    files = _section(_source(), "Files")
+    guarded = files.index("#ifdef RehearseFailure")
+
+    assert files.index('DestName: "datacron.exe"') < guarded
+    assert guarded < files.index('DestName: "rehearsal-failure"')
+    release = _RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert "RehearseFailure" not in release
+
+
+_RELEASE_WORKFLOW_PATH: Final[Path] = (
+    Path(__file__).resolve().parents[2] / ".github" / "workflows" / "release.yml"
+)
+
+
+def test_the_validator_is_given_the_upgrade_installers() -> None:
+    workflow = (
+        Path(__file__).resolve().parents[2] / ".github" / "workflows" / "runtime-validation.yml"
+    ).read_text(encoding="utf-8")
+
+    for option in (
+        "--previous-installer",
+        "--previous-sha256",
+        "--older-installer",
+        "--older-sha256",
+        "--failing-installer",
+        "--failing-sha256",
+        "--require-upgrade-scenarios",
+        "/DRehearseFailure",
+    ):
+        assert option in workflow, option
+    assert "f27429e5fdc5ec961478b72493d3e1e4aef05867e187ac5a7e3dbf11a9dc579a" in workflow
+
+
+def test_the_new_upgrade_options_go_in_pairs_and_are_digests() -> None:
+    for path_option, digest_option in (
+        ("--previous-installer", "--previous-sha256"),
+        ("--older-installer", "--older-sha256"),
+        ("--failing-installer", "--failing-sha256"),
+    ):
+        with pytest.raises(SystemExit):
+            _validate([path_option, "other.exe"])
+        with pytest.raises(SystemExit):
+            _validate([digest_option, _SHA_B])
+        with pytest.raises(SystemExit):
+            _validate([path_option, "other.exe", digest_option, "nope"])
+        _validate([path_option, "other.exe", digest_option, _SHA_B])
+
+
+def test_a_leftover_in_the_temporary_folder_is_what_a_one_file_program_leaves(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "_MEI123").mkdir()
+    (tmp_path / "other").mkdir()
+
+    assert _validator_module()._unpacked_folders(tmp_path) == ["_MEI123"]

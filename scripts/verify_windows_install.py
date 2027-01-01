@@ -33,6 +33,12 @@ in Windows Sandbox on 2026-09-21, together with the double quote the command
 line cannot carry, and both results are recorded in
 ``docs/en/daily-workflows.md``.
 
+The installed program is a folder: ``datacron.exe`` and the runtime folder of its
+version. A server that is killed must leave nothing in the temporary folder, and
+two scenarios update an installation: one from the last one-file release, one
+between two runtime folders, with an update that aborts. They need other
+installers, and ``--require-upgrade-scenarios`` makes a forgotten one a failure.
+
 Two more scenarios cover the installer that bundles ripgrep, and they need
 inputs the others do not: the expected digests of the bundled files, and a
 second installer built without ripgrep. Without those inputs they are listed in
@@ -85,7 +91,7 @@ from mcp.types import TextContent
 
 _DEFAULT_TIMEOUT = 300
 # For the whole run, under the limit the workflow gives its step.
-_DEFAULT_TOTAL_TIMEOUT: Final[int] = 660
+_DEFAULT_TOTAL_TIMEOUT: Final[int] = 840
 # Past the total limit by this much, the interpreter ends a script stuck in Python.
 _HARD_EXIT_MARGIN_SECONDS: Final[int] = 120
 _STANDARD_ERROR: Final[int] = 2
@@ -123,6 +129,13 @@ _POLL_INTERVAL_SECONDS: Final[float] = 0.5
 _RIPGREP_DIR: Final[str] = "ripgrep"
 _RIPGREP_EXE: Final[str] = "rg.exe"
 _RIPGREP_NOTICES: Final[str] = "THIRD-PARTY-NOTICES.txt"
+# The folder of the Python runtime, beside the program, named after its version.
+_RUNTIME_FOLDER: Final[re.Pattern[str]] = re.compile(r"_internal-\d{4}\.\d{4}\.\d{2}")
+# What a one-file program unpacks itself into, in the temporary folder.
+_UNPACKED_PREFIX: Final[str] = "_MEI"
+_SET_ASIDE_MARK: Final[str] = ".setup-old"
+# The folder that makes the rehearsal installer fail after it has copied the program.
+_REHEARSAL_BLOCKER: Final[str] = "rehearsal-failure"
 # Every file the installer may leave directly in {app}: the payload, the license
 # and third-party notices texts, Inno's uninstaller pair (Inno 6 embeds its
 # messages, so there is no unins000.msg), and the two bundled ripgrep files in
@@ -172,6 +185,27 @@ _OPTION_RIPGREP_SHA256: Final[str] = "--ripgrep-sha256"
 _OPTION_RIPGREP_NOTICES_SHA256: Final[str] = "--ripgrep-notices-sha256"
 _OPTION_NO_RIPGREP_INSTALLER: Final[str] = "--no-ripgrep-installer"
 _OPTION_NO_RIPGREP_SHA256: Final[str] = "--no-ripgrep-sha256"
+_SCENARIO_UPGRADE_FROM_PREVIOUS: Final[str] = "upgrade_from_previous_installer"
+_SCENARIO_UPGRADE_RUNTIME: Final[str] = "upgrade_between_runtime_folders"
+_OPTION_PREVIOUS_INSTALLER: Final[str] = "--previous-installer"
+_OPTION_PREVIOUS_SHA256: Final[str] = "--previous-sha256"
+_OPTION_OLDER_INSTALLER: Final[str] = "--older-installer"
+_OPTION_OLDER_SHA256: Final[str] = "--older-sha256"
+_OPTION_FAILING_INSTALLER: Final[str] = "--failing-installer"
+_OPTION_FAILING_SHA256: Final[str] = "--failing-sha256"
+# Each installer given on the command line, with the option of its digest.
+_INSTALLER_OPTIONS: Final[tuple[tuple[str, str], ...]] = (
+    (_OPTION_NO_RIPGREP_INSTALLER, _OPTION_NO_RIPGREP_SHA256),
+    (_OPTION_PREVIOUS_INSTALLER, _OPTION_PREVIOUS_SHA256),
+    (_OPTION_OLDER_INSTALLER, _OPTION_OLDER_SHA256),
+    (_OPTION_FAILING_INSTALLER, _OPTION_FAILING_SHA256),
+)
+_UPGRADE_SCENARIOS: Final[frozenset[str]] = frozenset(
+    {_SCENARIO_UPGRADE_FROM_PREVIOUS, _SCENARIO_UPGRADE_RUNTIME}
+)
+_CANCEL_BUTTON: Final[str] = "Cancel"
+# Inno's exit code for Cancel pressed before anything is installed.
+_CANCELLED_EXIT: Final[int] = 2
 _MANUAL_STEP: Final[str] = (
     "/RESETCONFIG followed by choosing Keep my current configuration on the reinstall "
     "page: a wizard interaction, not covered by the silent scenarios; --interactive has a "
@@ -350,6 +384,9 @@ class Context:
     ripgrep_notices_sha256: str | None = None
     no_ripgrep_installer: Path | None = None
     no_ripgrep_sha256: str | None = None
+    previous_installer: Path | None = None
+    older_installer: Path | None = None
+    failing_installer: Path | None = None
     # When the whole run must be over, on the monotonic clock.
     deadline: float = math.inf
     # The programs of this scenario that had to be stopped.
@@ -1626,6 +1663,21 @@ class Wizard:
         self._desktop.click(control)
         self._wait(lambda: self.page() != before, "the previous page", self._step)
 
+    def cancel(self) -> None:
+        """Press Cancel, confirm, and wait for setup to end."""
+        buttons = [
+            control
+            for control in self.controls(_BUTTON_CLASS)
+            if control.label == _CANCEL_BUTTON and control.enabled
+        ]
+        if not buttons:
+            raise ScenarioError("this page has no Cancel button", evidence=self.snapshot())
+        self._picture_page()
+        self._desktop.click(buttons[0])
+        self._wait(lambda: self.message_box() is not None, "the confirmation", self._step)
+        self.answer(_ANSWER_YES)
+        self._wait(lambda: not self._running(), "setup to exit", self._step)
+
     def first_folder(self) -> str:
         fields = self.controls(*_EDIT_CLASSES)
         if not fields:
@@ -1905,6 +1957,31 @@ def scenario_wizard_keep_after_resetconfig(context: Context) -> dict[str, Any]:
         )
         if digest(config) != before:
             raise ScenarioError("choosing Keep did not keep the configuration")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_cancel_on_the_first_page(context: Context) -> dict[str, Any]:
+    """Setup also ends before a folder is chosen: nothing changes, and no error shows."""
+    vault = _vault_folder(context, "cancel-vault")
+    destination = context.root / "app-cancel"
+    executable = destination / "datacron.exe"
+    try:
+        installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        before = _installed_file_set(destination)
+        program = digest(executable)
+        evidence = _click_through(
+            context,
+            destination,
+            lambda wizard: wizard.cancel(),
+            extra=(f'/VAULT="{vault}"',),
+            expect_exit=_CANCELLED_EXIT,
+        )
+        if digest(executable) != program or _installed_file_set(destination) != before:
+            raise ScenarioError("a cancelled setup changed the installation")
     finally:
         _uninstall(context, destination)
     return evidence
@@ -2211,6 +2288,7 @@ def scenario_install_reinstall_and_serve(context: Context) -> dict[str, Any]:
         evidence["reinstall"] = asyncio.run(
             bounded_smoke(executable, vault, context.env, context.limit())
         )
+        evidence["temp_after_kill"] = _require_no_unpacked_folder(context, executable, vault)
         if digest(config) != config_before or digest(fixture) != before:
             raise ScenarioError("Reinstallation changed vault configuration or fixture bytes")
         evidence["config_preserved"] = True
@@ -2273,6 +2351,185 @@ def _installed_file_set(destination: Path) -> set[str]:
     return found
 
 
+def _app_file_differences(files: set[str]) -> tuple[list[str], list[str]]:
+    """Return the unexpected and the missing files of an application folder.
+
+    Beside the fixed files, exactly one runtime folder must hold files.
+    """
+    folders = {name.split("\\", 1)[0] for name in files if "\\" in name}
+    runtimes = sorted(folder for folder in folders if _RUNTIME_FOLDER.fullmatch(folder))
+    fixed = {name for name in files if name.split("\\", 1)[0] not in runtimes}
+    extras = sorted(fixed - _EXPECTED_APP_FILES)
+    missing = sorted(_EXPECTED_APP_FILES - fixed)
+    if not runtimes:
+        missing.append("the runtime folder")
+    extras.extend(runtimes[1:])
+    return extras, missing
+
+
+def _runtime_folders(destination: Path) -> list[str]:
+    """Return the names of the runtime folders in ``destination``, empty ones too."""
+    if not destination.is_dir():
+        return []
+    return sorted(
+        path.name
+        for path in destination.iterdir()
+        if path.is_dir() and path.name.startswith("_internal-")
+    )
+
+
+def _require_one_runtime_folder(destination: Path) -> str:
+    folders = _runtime_folders(destination)
+    if len(folders) != 1 or not _RUNTIME_FOLDER.fullmatch(folders[0]):
+        raise ScenarioError(f"expected one runtime folder, found {folders}")
+    leftovers = sorted(p.name for p in destination.glob(f"*{_SET_ASIDE_MARK}*"))
+    if leftovers:
+        raise ScenarioError(f"setup left a program set aside: {leftovers}")
+    return folders[0]
+
+
+def _unpacked_folders(temporary: Path) -> list[str]:
+    """Return the folders a one-file program unpacked itself into."""
+    return sorted(
+        path.name
+        for path in temporary.iterdir()
+        if path.is_dir() and path.name.startswith(_UNPACKED_PREFIX)
+    )
+
+
+class _Server:
+    """One ``datacron mcp serve`` of this run, held open after it has answered."""
+
+    def __init__(self, executable: Path, vault: Path, env: dict[str, str], seconds: float) -> None:
+        self.process = subprocess.Popen(  # noqa: S603 - hash-verified installation of this run
+            [str(executable), "mcp", "serve", "--vault", str(vault)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            creationflags=_CREATION_FLAGS,
+        )
+        try:
+            self._handshake(seconds)
+        except BaseException:
+            self.kill()
+            raise
+
+    def _handshake(self, seconds: float) -> None:
+        stdin, stdout = self.process.stdin, self.process.stdout
+        if stdin is None or stdout is None:
+            raise ScenarioError("the server was started without its pipes")
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "datacron-validation", "version": "1"},
+            },
+        }
+        stdin.write((json.dumps(request) + "\n").encode("utf-8"))
+        stdin.flush()
+        answers: list[bytes] = []
+        reader = threading.Thread(target=lambda: answers.append(stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(seconds)
+        if not answers or b'"result"' not in answers[0]:
+            raise ScenarioError(f"the server did not answer in {seconds:.0f} s: {answers}")
+
+    def ended(self, seconds: float) -> bool:
+        try:
+            self.process.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            return False
+        return True
+
+    def kill(self) -> None:
+        """Kill the processes of the server at once, the first one first.
+
+        A one-file program removes its folder itself when only its child is
+        stopped: killing the first process first is what a client that ends a
+        session abruptly does.
+        """
+        others: list[int] = []
+        if self.process.poll() is None:
+            with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
+                others = [
+                    item["ProcessId"]
+                    for item in _process_tree(self.process.pid)
+                    if item["ProcessId"] != self.process.pid
+                ]
+        with _awaited_ends(others):
+            self.process.kill()
+            for other in others:
+                with contextlib.suppress(OSError):
+                    os.kill(other, signal.SIGTERM)
+        self.process.wait(timeout=_DIAGNOSTIC_SECONDS)
+        for stream in (self.process.stdin, self.process.stdout):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
+
+
+def _unpacked_by_a_killed_server(context: Context, executable: Path, vault: Path) -> list[str]:
+    """Serve once in a private temporary folder, kill, and return what stayed there."""
+    temporary = Path(tempfile.mkdtemp(prefix="server-temp-", dir=context.root))
+    environment = {**context.env, "TEMP": str(temporary), "TMP": str(temporary)}
+    _Server(executable, vault, environment, context.limit()).kill()
+    return _unpacked_folders(temporary)
+
+
+def _require_no_unpacked_folder(context: Context, executable: Path, vault: Path) -> list[str]:
+    left = _unpacked_by_a_killed_server(context, executable, vault)
+    if left:
+        raise ScenarioError(f"a killed server left {left} in the temporary folder")
+    return left
+
+
+@contextlib.contextmanager
+def _relaunching_client(executable: Path, vault: Path, env: dict[str, str]) -> Iterator[list[int]]:
+    """Start a server again each time it ends, as an assistant left open does."""
+    stop = threading.Event()
+    started: list[int] = []
+    current: list[subprocess.Popen[bytes]] = []
+
+    def relaunch() -> None:
+        while not stop.is_set():
+            try:
+                process = subprocess.Popen(  # noqa: S603 - the installation of this run
+                    [str(executable), "mcp", "serve", "--vault", str(vault)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env=env,
+                    creationflags=_CREATION_FLAGS,
+                )
+            except OSError:
+                # Between the rename and the copy there is no program to start.
+                stop.wait(_POLL_INTERVAL_SECONDS)
+                continue
+            current[:] = [process]
+            started.append(process.pid)
+            while process.poll() is None and not stop.is_set():
+                stop.wait(_POLL_INTERVAL_SECONDS)
+            stop.wait(_POLL_INTERVAL_SECONDS)
+
+    thread = threading.Thread(target=relaunch, daemon=True)
+    thread.start()
+    try:
+        yield started
+    finally:
+        stop.set()
+        thread.join(_DIAGNOSTIC_SECONDS)
+        for process in current:
+            if process.poll() is None:
+                _stop_tree(process)
+            if process.stdin is not None:
+                with contextlib.suppress(OSError):
+                    process.stdin.close()
+
+
 def _user_path_entries() -> list[str]:
     """Return the HKCU Path entries with environment references expanded."""
     raw = _registry_value(_ENVIRONMENT_KEY, "Path") or ""
@@ -2312,7 +2569,7 @@ def _isolated_profile_environment(context: Context) -> dict[str, str]:
 
     A ripgrep configuration file, a stray rg on a profile path or a leftover
     setting must not be able to decide what a probe reports. TEMP and TMP are
-    kept: the frozen executable unpacks itself there.
+    kept: the one-folder program unpacks nothing there.
     """
     environment = dict(context.env)
     base = context.root / "probe-profile"
@@ -2495,8 +2752,7 @@ def scenario_bundled_ripgrep_used(context: Context) -> dict[str, Any]:
             )
             files = _installed_file_set(destination)
             evidence["app_files"] = sorted(files)
-            extras = sorted(files - _EXPECTED_APP_FILES)
-            missing = sorted(_EXPECTED_APP_FILES - files)
+            extras, missing = _app_file_differences(files)
             if extras or missing:
                 raise ScenarioError(
                     f"the application folder holds unexpected files {extras}, missing {missing}"
@@ -2633,6 +2889,190 @@ def scenario_no_ripgrep_overlay_removes_bundled_copy(context: Context) -> dict[s
     return evidence
 
 
+def _silent_install(
+    context: Context,
+    destination: Path,
+    vault: Path,
+    step: str,
+    *,
+    installer: Path | None = None,
+    extra: tuple[str, ...] = (),
+) -> None:
+    """Install, and fail the scenario when setup does."""
+    used = context if installer is None else dataclasses.replace(context, installer=installer)
+    completed = _install(
+        used, destination=destination, vault_argument=f'/VAULT="{vault}"', extra=extra
+    )
+    if completed.returncode != 0:
+        raise ScenarioError(f"{step} failed with exit code {completed.returncode}")
+
+
+def _serve(context: Context, executable: Path, vault: Path) -> dict[str, Any]:
+    return asyncio.run(bounded_smoke(executable, vault, context.env, context.limit()))
+
+
+def scenario_upgrade_from_previous_installer(context: Context) -> dict[str, Any]:
+    """An installation of the last one-file release takes the one-folder build.
+
+    The old program must be seen to leave its folder in the temporary folder
+    first, or the absence of one afterwards would prove nothing. A client keeps
+    starting the server while setup replaces it, and files a person added to the
+    application folder must survive everything, uninstall included.
+    """
+    previous = context.previous_installer
+    if previous is None:
+        raise ScenarioError(f"scenario input {_OPTION_PREVIOUS_INSTALLER} was not provided")
+    vault, _fixture = _write_canary_vault(context, "upgrade-vault")
+    destination = context.root / "app-upgrade"
+    executable = destination / "datacron.exe"
+    foreign = {"datacron.exe.bak-manual": b"a copy a person made", "kept\\note.txt": b"mine"}
+    evidence: dict[str, Any] = {}
+    try:
+        try:
+            _silent_install(context, destination, vault, "the old install", installer=previous)
+            control = _unpacked_by_a_killed_server(context, executable, vault)
+            evidence["old_program_left_in_temp"] = control
+            if not control:
+                raise ScenarioError(
+                    "the one-file program left nothing in the temporary folder, so the "
+                    "check of the new one would prove nothing"
+                )
+            for name, content in foreign.items():
+                path = destination / name.replace("\\", os.sep)
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(content)
+
+            def foreign_intact() -> None:
+                for name, content in foreign.items():
+                    path = destination / name.replace("\\", os.sep)
+                    if not path.is_file() or path.read_bytes() != content:
+                        raise ScenarioError(f"setup touched {name}")
+
+            with _relaunching_client(executable, vault, context.env) as started:
+                _silent_install(context, destination, vault, "the update")
+            evidence["servers_started_during_update"] = len(started)
+            _require_one_runtime_folder(destination)
+            foreign_intact()
+            evidence["served_after_update"] = _serve(context, executable, vault)
+            _require_no_unpacked_folder(context, executable, vault)
+
+            _silent_install(context, destination, vault, "the reinstall")
+            _require_one_runtime_folder(destination)
+            _silent_install(context, destination, vault, "the downgrade", installer=previous)
+            evidence["served_after_downgrade"] = _serve(context, executable, vault)
+            _silent_install(context, destination, vault, "the second update")
+            _require_one_runtime_folder(destination)
+            evidence["served_after_second_update"] = _serve(context, executable, vault)
+            foreign_intact()
+        finally:
+            evidence["uninstall_exit_code"] = _uninstall(context, destination)
+        remaining = _installed_file_set(destination)
+        evidence["remaining_after_uninstall"] = sorted(remaining)
+        if remaining != {name.casefold() for name in foreign}:
+            raise ScenarioError(f"uninstall left {sorted(remaining)}")
+    except (ScenarioError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise ScenarioError(str(exc), evidence=evidence) from exc
+    return evidence
+
+
+def _require_served_version(context: Context, executable: Path, vault: Path, runtime: str) -> None:
+    """Serve, and require the version the runtime folder is named after."""
+    served = _serve(context, executable, vault)
+    if served["server_version"] != runtime.removeprefix("_internal-"):
+        raise ScenarioError(f"{runtime} is installed but {served['server_version']} is served")
+
+
+def _rehearse_an_aborted_update(
+    context: Context,
+    destination: Path,
+    vault: Path,
+    failing: Path,
+    old_runtime: str,
+    evidence: dict[str, Any],
+) -> None:
+    """Fail an update after it has copied the program: the older one must start again."""
+    executable = destination / "datacron.exe"
+    old_program = digest(executable)
+    blocker = destination / _REHEARSAL_BLOCKER
+    blocker.mkdir()
+    server = _Server(executable, vault, context.env, context.limit())
+    try:
+        aborted = _install(
+            dataclasses.replace(context, installer=failing),
+            destination=destination,
+            vault_argument=f'/VAULT="{vault}"',
+        )
+    finally:
+        server.kill()
+    evidence["aborted_exit_code"] = aborted.returncode
+    if aborted.returncode == 0:
+        raise ScenarioError("the rehearsal installer did not abort")
+    blocker.rmdir()
+    if digest(executable) != old_program:
+        raise ScenarioError("the aborted update did not put the program back")
+    if _require_one_runtime_folder(destination) != old_runtime:
+        raise ScenarioError(f"the aborted update left {_runtime_folders(destination)}")
+    _require_served_version(context, executable, vault, old_runtime)
+
+
+def _update_over_a_held_server(
+    context: Context,
+    destination: Path,
+    vault: Path,
+    old_runtime: str,
+    evidence: dict[str, Any],
+) -> None:
+    """Update while a server stays open, then reinstall the same version."""
+    executable = destination / "datacron.exe"
+    server = _Server(executable, vault, context.env, context.limit())
+    try:
+        _silent_install(context, destination, vault, "the update", extra=("/NOCLOSEAPPLICATIONS",))
+        if not server.ended(_DIAGNOSTIC_SECONDS):
+            raise ScenarioError("a server of the older version survived the update")
+    finally:
+        server.kill()
+    new_runtime = _require_one_runtime_folder(destination)
+    evidence["runtime_folders"] = [old_runtime, new_runtime]
+    if new_runtime == old_runtime:
+        raise ScenarioError("the update did not change the runtime folder")
+    _require_served_version(context, executable, vault, new_runtime)
+    _require_no_unpacked_folder(context, executable, vault)
+    _silent_install(context, destination, vault, "the reinstall")
+    if _require_one_runtime_folder(destination) != new_runtime:
+        raise ScenarioError("the reinstall changed the runtime folder")
+
+
+def scenario_upgrade_between_runtime_folders(context: Context) -> dict[str, Any]:
+    """Update between two one-folder builds, after an update that aborts.
+
+    The aborted one fails after it has copied the program: the older version
+    must start again. The successful one runs with /NOCLOSEAPPLICATIONS while a
+    server is held open, so that setup itself has to end it before it can remove
+    the older runtime folder.
+    """
+    older, failing = context.older_installer, context.failing_installer
+    if older is None or failing is None:
+        raise ScenarioError("the older and failing installers were not provided")
+    vault, _fixture = _write_canary_vault(context, "runtime-vault")
+    destination = context.root / "app-runtime"
+    evidence: dict[str, Any] = {}
+    try:
+        try:
+            _silent_install(context, destination, vault, "the older install", installer=older)
+            old_runtime = _require_one_runtime_folder(destination)
+
+            _rehearse_an_aborted_update(context, destination, vault, failing, old_runtime, evidence)
+            _update_over_a_held_server(context, destination, vault, old_runtime, evidence)
+        finally:
+            evidence["uninstall_exit_code"] = _uninstall(context, destination)
+        remaining = sorted(_installed_file_set(destination))
+        if remaining:
+            raise ScenarioError(f"uninstall left {remaining}")
+    except (ScenarioError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise ScenarioError(str(exc), evidence=evidence) from exc
+    return evidence
+
+
 _SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any]]], ...]] = (
     ("install_reinstall_and_serve", scenario_install_reinstall_and_serve),
     ("ampersand_vault_path", scenario_ampersand_vault),
@@ -2663,6 +3103,21 @@ _OPTIONAL_SCENARIOS: Final[
         scenario_no_ripgrep_overlay_removes_bundled_copy,
         (_OPTION_NO_RIPGREP_INSTALLER, _OPTION_NO_RIPGREP_SHA256),
     ),
+    (
+        _SCENARIO_UPGRADE_FROM_PREVIOUS,
+        scenario_upgrade_from_previous_installer,
+        (_OPTION_PREVIOUS_INSTALLER, _OPTION_PREVIOUS_SHA256),
+    ),
+    (
+        _SCENARIO_UPGRADE_RUNTIME,
+        scenario_upgrade_between_runtime_folders,
+        (
+            _OPTION_OLDER_INSTALLER,
+            _OPTION_OLDER_SHA256,
+            _OPTION_FAILING_INSTALLER,
+            _OPTION_FAILING_SHA256,
+        ),
+    ),
 )
 
 
@@ -2674,6 +3129,7 @@ _INTERACTIVE_SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any
     ("wizard_empty_notes_folder_refused", scenario_wizard_empty_folder_refused),
     ("wizard_keep_after_resetconfig", scenario_wizard_keep_after_resetconfig),
     ("wizard_update_reaches_the_folder_probe", scenario_wizard_update_reaches_the_folder_probe),
+    ("wizard_cancel_on_first_page_changes_nothing", scenario_wizard_cancel_on_the_first_page),
     (
         "wizard_update_keeps_the_folder_of_the_assistants",
         scenario_wizard_update_keeps_the_folder_of_the_assistants,
@@ -2747,6 +3203,23 @@ def _build_parser() -> argparse.ArgumentParser:
         _OPTION_NO_RIPGREP_SHA256,
         help="Expected SHA-256 of the installer named by --no-ripgrep-installer.",
     )
+    for option, text_help in (
+        (_OPTION_PREVIOUS_INSTALLER, "The last one-file installer, updated from."),
+        (_OPTION_OLDER_INSTALLER, "A one-folder installer of a lower version."),
+        (_OPTION_FAILING_INSTALLER, "The candidate built with /DRehearseFailure."),
+    ):
+        parser.add_argument(option, type=Path, help=text_help)
+    for option, named in (
+        (_OPTION_PREVIOUS_SHA256, _OPTION_PREVIOUS_INSTALLER),
+        (_OPTION_OLDER_SHA256, _OPTION_OLDER_INSTALLER),
+        (_OPTION_FAILING_SHA256, _OPTION_FAILING_INSTALLER),
+    ):
+        parser.add_argument(option, help=f"Expected SHA-256 of the installer named by {named}.")
+    parser.add_argument(
+        "--require-upgrade-scenarios",
+        action="store_true",
+        help="Fail, instead of listing as not covered, an upgrade scenario lacking its inputs.",
+    )
     parser.add_argument(
         "--require-ripgrep-scenarios",
         action="store_true",
@@ -2767,12 +3240,15 @@ def _validate_arguments(parser: argparse.ArgumentParser, arguments: argparse.Nam
     """Refuse inconsistent options before anything is installed."""
     if arguments.timeout < 1 or arguments.total_timeout < 1:
         parser.error("timeout must be positive")
-    if (arguments.no_ripgrep_installer is None) != (arguments.no_ripgrep_sha256 is None):
-        parser.error(f"{_OPTION_NO_RIPGREP_INSTALLER} and {_OPTION_NO_RIPGREP_SHA256} go together")
+    for path_option, digest_option in _INSTALLER_OPTIONS:
+        if (_option_value(arguments, path_option) is None) != (
+            _option_value(arguments, digest_option) is None
+        ):
+            parser.error(f"{path_option} and {digest_option} go together")
     for option in (
         _OPTION_RIPGREP_SHA256,
         _OPTION_RIPGREP_NOTICES_SHA256,
-        _OPTION_NO_RIPGREP_SHA256,
+        *(digest_option for _path, digest_option in _INSTALLER_OPTIONS),
     ):
         value = _option_value(arguments, option)
         if value is not None and not _SHA256_PATTERN.fullmatch(str(value)):
@@ -2813,11 +3289,15 @@ def main() -> int:
     installer = arguments.installer.resolve(strict=True)
     if digest(installer) != arguments.sha256.lower():
         raise RuntimeError("Installer SHA256 mismatch")
-    no_ripgrep_installer: Path | None = None
-    if arguments.no_ripgrep_installer is not None:
-        no_ripgrep_installer = arguments.no_ripgrep_installer.resolve(strict=True)
-        if digest(no_ripgrep_installer) != arguments.no_ripgrep_sha256.lower():
-            raise RuntimeError("No-ripgrep installer SHA256 mismatch")
+    others: dict[str, Path | None] = {}
+    for path_option, digest_option in _INSTALLER_OPTIONS:
+        given = _option_value(arguments, path_option)
+        resolved = None if given is None else Path(str(given)).resolve(strict=True)
+        if resolved is not None:
+            expected = str(_option_value(arguments, digest_option)).lower()
+            if digest(resolved) != expected:
+                raise RuntimeError(f"SHA256 mismatch for {path_option}")
+        others[path_option] = resolved
 
     selected, unavailable = _select_scenarios(arguments)
     if not selected and not unavailable:
@@ -2827,7 +3307,12 @@ def main() -> int:
     not_covered: list[str] = [] if arguments.interactive else [_MANUAL_STEP]
     for name, missing in unavailable.items():
         reason = f"{name}: not run, missing {', '.join(missing)}"
-        if arguments.require_ripgrep_scenarios:
+        required_switch = (
+            arguments.require_upgrade_scenarios
+            if name in _UPGRADE_SCENARIOS
+            else arguments.require_ripgrep_scenarios
+        )
+        if required_switch:
             results[name] = {"passed": False, "error": f"ScenarioError: {reason}"}
         else:
             not_covered.append(reason)
@@ -2873,7 +3358,10 @@ def main() -> int:
         timeout=arguments.timeout,
         ripgrep_sha256=arguments.ripgrep_sha256,
         ripgrep_notices_sha256=arguments.ripgrep_notices_sha256,
-        no_ripgrep_installer=no_ripgrep_installer,
+        no_ripgrep_installer=others[_OPTION_NO_RIPGREP_INSTALLER],
+        previous_installer=others[_OPTION_PREVIOUS_INSTALLER],
+        older_installer=others[_OPTION_OLDER_INSTALLER],
+        failing_installer=others[_OPTION_FAILING_INSTALLER],
         no_ripgrep_sha256=arguments.no_ripgrep_sha256,
         # Beside the report, so that the upload of the evidence can name both.
         pictures=(

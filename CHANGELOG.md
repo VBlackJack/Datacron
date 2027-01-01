@@ -9,6 +9,14 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Changed
+
+- **The Windows download is now a ZIP, `datacron-windows-x64.zip`, instead of `datacron-windows-x64.exe`.** It holds one `datacron` folder: `datacron.exe`, its `_internal-<version>` folder and the licence notices. **Upgrade**: a script that downloads the `.exe` must take the ZIP, extract the whole folder and keep both together. If an assistant starts a copy of the old `.exe`, run `datacron setup` from the new folder.
+
+### Fixed
+
+- **The Windows program no longer unpacks itself into the temporary folder at each start.** It was one file, which copied about 39 MB into a `_MEI...` folder of `%TEMP%` each time it started, and left it there when an assistant stopped it abruptly: thousands of folders could pile up. The program is now installed with its runtime in `_internal-<version>` beside it. An update removes the folder of the earlier version, and an update that aborts leaves the earlier version working. **Upgrade**: run the new installer; your assistants need no change, and a session left open during the update must be reopened. The folders already left in `%TEMP%` are not deleted: restart the computer, then delete the `_MEI...` folders before you open other programs.
+
 ## [2026.1229.00] - 2026-12-29
 
 ### Security

@@ -350,14 +350,24 @@ reculer davantage ne terminerait pas ; ce cas reste dans la limite acceptée ci-
 
 ### ADR-017 - Installeur autonome (.exe) en complément de PyPI/pipx
 Révise ADR-011. En plus de la distribution PyPI/pipx (canal principal et recommandé pour les
-environnements Python), Datacron fournit un **exécutable autonome** construit avec PyInstaller
-(`--onefile`) pour les utilisateurs sans Python. La commande `datacron setup` (parcours guidé :
+environnements Python), Datacron fournit un **programme autonome** construit avec PyInstaller
+pour les utilisateurs sans Python. La commande `datacron setup` (parcours guidé :
 init + index + config client, avec choix d'emplacements) reste le point d'entrée d'installation ;
 le binaire l'embarque. Build reproductible via `scripts/build_installer.ps1` (Windows) et
 `scripts/build_installer.sh` (Unix), derrière la dépendance optionnelle `[build]`. La preuve de
 fiabilité packagée (`reliability_evidence.json`) est incluse via `--collect-data`. Coût assumé :
 build multi-OS et binaire de quelques dizaines de Mo. `dist/` et `build/` restent
 hors versionnement.
+Sous Windows, le build est un dossier (`--onedir`) dont le dossier de runtime porte la version
+(`--contents-directory _internal-<version>`). Un programme monofichier se décompresse dans
+`%TEMP%` à chaque démarrage, et les clients MCP arrêtent leurs serveurs brutalement : chaque
+session laissait donc une copie d'environ 39 Mo. Avec un dossier versionné, une mise à jour
+n'écrit jamais dans un dossier que la version installée utilise, et `datacron.exe`, copié en
+dernier, est la seule bascule. L'installeur renomme l'ancien programme, arrête ce qui l'exécute
+encore (un processus survivant lirait le nouvel exécutable aux anciens offsets), le remet si
+l'installation est interrompue, puis retire les autres dossiers de runtime. Linux et macOS
+restent monofichier : le problème a été mesuré sous Windows et leur fichier publié est un seul
+binaire. Un processus tué peut encore y laisser un dossier dans le répertoire temporaire.
 Écarté : distribution pipx seule (exclut les utilisateurs sans Python) ; Docker comme canal
 utilisateur final (friction uid/gid pour un outil file-local).
 

@@ -15,7 +15,7 @@
 """Run a freshly built binary as an MCP server and complete one tool round trip.
 
 The release workflow only ran the binary with ``--help``, which touches the CLI
-parser and nothing else. A one-file bundle fails at import time, on the user's
+parser and nothing else. A frozen bundle fails at import time, on the user's
 machine, when a module reached only through a dynamic import was not collected -
 and ``--help`` returns before any of that is imported. This starts the server the
 way a client does, indexes a throwaway vault, and reads a note back, so a bundle

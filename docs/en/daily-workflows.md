@@ -119,8 +119,11 @@ Windows CI requires actual file/directory symlink capability before the full sui
 so privilege-based skips cannot silently stand in for that security evidence.
 The `Runtime validation` workflow runs on demand and on pull requests into `main` that
 touch the installer, the validator or the ripgrep code paths. It builds the candidate
-installer twice (once with the pinned ripgrep, once with `--no-ripgrep`), installs and
-reinstalls it on a disposable hosted Windows VM with Python removed from runtime
+program as one folder, and the same code again under the lower version `2000.0101.00`. From
+these it compiles the candidate installer twice (once with the pinned ripgrep, once with
+`--no-ripgrep`), the lower-version installer, and a candidate built with `/DRehearseFailure`,
+which aborts after it has copied the program. It installs and
+reinstalls the candidate on a disposable hosted Windows VM with Python removed from runtime
 PATH, preserves fixture/configuration hashes and checks a fresh installed MCP
 connection. Manual runs also record concurrent-session benchmarks as artifacts.
 
@@ -141,6 +144,21 @@ refuses, and a silent install with no `/VAULT=`. With `--interactive`, further s
 through the visible wizard; choosing "Keep my current Datacron configuration" after passing
 `/RESETCONFIG` is one of them (`wizard_keep_after_resetconfig`). Run a subset with
 `--only <scenario>`, repeated.
+
+The first scenario also starts a server with a temporary folder of its own, kills it, and
+requires that no `_MEI...` folder stayed there.
+
+Two scenarios update an installation, and the workflow passes `--require-upgrade-scenarios`:
+
+- `upgrade_from_previous_installer` (`--previous-installer`, `--previous-sha256`): the last
+  one-file release, downloaded and checked against a pinned SHA-256, must be seen to leave a
+  `_MEI...` folder when killed. The candidate is then installed over it while a client keeps
+  starting the server, reinstalled, downgraded, updated again and uninstalled. Files a person
+  added to the application folder must remain.
+- `upgrade_between_runtime_folders` (`--older-installer`, `--failing-installer` and their
+  `--older-sha256`, `--failing-sha256`): an update that aborts must leave the older version
+  working, and an update with `/NOCLOSEAPPLICATIONS` over a running server must end it and
+  leave one runtime folder.
 
 Two more scenarios exist for the bundled ripgrep. They run only when their inputs are
 given (`--ripgrep-sha256` and `--ripgrep-notices-sha256`, or `--no-ripgrep-installer`
