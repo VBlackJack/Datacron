@@ -51,7 +51,8 @@ input is a failure and not a silent gap.
 No run can silence the report. It is written before the first scenario with
 every scenario failed as not run, again as each program writes its log, and
 after each scenario. Each program started here is named in the live output with
-the lines of its log, as they come. Each has a limit, the whole run has one too,
+the lines of its log, as they come, and a copy of each log is kept beside the
+report while it grows. Each has a limit, the whole run has one too,
 and a program that reaches its limit is described there and in the report, then
 stopped with its process tree. Should this script itself stop answering, the
 interpreter ends it shortly after the total limit and prints where it was.
@@ -401,6 +402,8 @@ class Context:
     progress: Callable[[dict[str, Any]], None] | None = None
     # Where the pictures of the wizard go; none are taken without it.
     pictures: Path | None = None
+    # Where the program logs are copied; none are kept without it.
+    logs: Path | None = None
 
     def note_progress(self, command: str, log_tail: list[str]) -> None:
         """Hand the report what runs now and the last lines of its log."""
@@ -426,9 +429,27 @@ def _say(text: str) -> None:
     print(text.encode(encoding, "backslashreplace").decode(encoding), flush=True)
 
 
+def _new_log_copy(context: Context, log: Path | None) -> Path | None:
+    """Create the file that keeps the log of one program, or None when none can be.
+
+    Its number follows the files already there, so a log name used again never
+    overwrites an earlier copy.
+    """
+    if context.logs is None or log is None:
+        return None
+    with contextlib.suppress(OSError):
+        context.logs.mkdir(parents=True, exist_ok=True)
+        matches = (re.match(r"(\d+)-", path.name) for path in context.logs.iterdir())
+        number = max((int(match[1]) for match in matches if match), default=0) + 1
+        copy = context.logs / f"{number:03d}-{context.scenario}-{log.name}"
+        copy.touch(exist_ok=False)
+        return copy
+    return None
+
+
 @contextlib.contextmanager
 def _followed(context: Context, command: str, log: Path | None) -> Iterator[None]:
-    """Name a program in the live output and echo its log while it runs.
+    """Name a program in the live output, and echo and keep its log while it runs.
 
     The machine may die with the program: what was not printed by then is lost,
     and the report with it.
@@ -438,6 +459,7 @@ def _followed(context: Context, command: str, log: Path | None) -> Iterator[None
     tail: deque[str] = deque(maxlen=_LOG_TAIL_LINES)
     offset = 0
     rest = b""
+    copy = _new_log_copy(context, log)
 
     def echo(*, last: bool = False) -> None:
         nonlocal offset, rest
@@ -450,6 +472,9 @@ def _followed(context: Context, command: str, log: Path | None) -> Iterator[None
         except OSError:
             return
         offset += len(data)
+        if copy is not None and data:
+            with contextlib.suppress(OSError), copy.open("ab") as kept:
+                kept.write(data)
         *lines, rest = (rest + data).split(b"\n")
         if last and rest:
             lines, rest = [*lines, rest], b""
@@ -2279,9 +2304,7 @@ def scenario_install_reinstall_and_serve(context: Context) -> dict[str, Any]:
         if first_run.returncode != 0:
             raise ScenarioError(f"the installation failed with exit code {first_run.returncode}")
         config_before = digest(config)
-        evidence["first_install"] = asyncio.run(
-            bounded_smoke(executable, vault, context.env, context.limit())
-        )
+        evidence["first_install"] = _serve(context, executable, vault)
         second_run = _install(
             context,
             destination=destination,
@@ -2290,9 +2313,7 @@ def scenario_install_reinstall_and_serve(context: Context) -> dict[str, Any]:
         )
         if second_run.returncode != 0:
             raise ScenarioError(f"the reinstall failed with exit code {second_run.returncode}")
-        evidence["reinstall"] = asyncio.run(
-            bounded_smoke(executable, vault, context.env, context.limit())
-        )
+        evidence["reinstall"] = _serve(context, executable, vault)
         evidence["temp_after_kill"] = _require_no_unpacked_folder(context, executable, vault)
         if digest(config) != config_before or digest(fixture) != before:
             raise ScenarioError("Reinstallation changed vault configuration or fixture bytes")
@@ -2916,8 +2937,21 @@ def _silent_install(
         raise ScenarioError(f"{step} failed with exit code {completed.returncode}")
 
 
+def _leaf_errors(group: BaseExceptionGroup[BaseException]) -> Iterator[BaseException]:
+    for error in group.exceptions:
+        if isinstance(error, BaseExceptionGroup):
+            yield from _leaf_errors(error)
+        else:
+            yield error
+
+
 def _serve(context: Context, executable: Path, vault: Path) -> dict[str, Any]:
-    return asyncio.run(bounded_smoke(executable, vault, context.env, context.limit()))
+    """Use the installed server once, naming what failed inside the MCP client."""
+    try:
+        return asyncio.run(bounded_smoke(executable, vault, context.env, context.limit()))
+    except ExceptionGroup as group:
+        named = "; ".join(f"{type(error).__name__}: {error}" for error in _leaf_errors(group))
+        raise ScenarioError(f"the installed server failed: {named}") from group
 
 
 def scenario_upgrade_from_previous_installer(context: Context) -> dict[str, Any]:
@@ -2938,7 +2972,15 @@ def scenario_upgrade_from_previous_installer(context: Context) -> dict[str, Any]
     evidence: dict[str, Any] = {}
     try:
         try:
-            _silent_install(context, destination, vault, "the old install", installer=previous)
+            # Only this install asks for the index: consistent later means the updates kept it.
+            _silent_install(
+                context,
+                destination,
+                vault,
+                "the old install",
+                installer=previous,
+                extra=("/INDEX",),
+            )
             control = _unpacked_by_a_killed_server(context, executable, vault)
             evidence["old_program_left_in_temp"] = control
             if not control:
@@ -3112,7 +3154,15 @@ def scenario_upgrade_between_runtime_folders(context: Context) -> dict[str, Any]
     evidence: dict[str, Any] = {}
     try:
         try:
-            _silent_install(context, destination, vault, "the older install", installer=older)
+            # Only this install asks for the index: consistent later means the updates kept it.
+            _silent_install(
+                context,
+                destination,
+                vault,
+                "the older install",
+                installer=older,
+                extra=("/INDEX",),
+            )
             old_runtime = _require_one_runtime_folder(destination)
 
             _rehearse_an_aborted_update(context, destination, vault, failing, old_runtime, evidence)
@@ -3431,6 +3481,7 @@ def main() -> int:
             if arguments.interactive
             else None
         ),
+        logs=arguments.report.with_name(f"{arguments.report.stem}-logs").resolve(),
     )
     # A wait inside Python has no limit of its own: the interpreter ends it.
     faulthandler.dump_traceback_later(

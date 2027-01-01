@@ -502,7 +502,8 @@ Each GitHub Release also attaches the prebuilt programs, so you do not have to b
 `datacron-linux-x64`, with a `SHA256SUMS` file to check the download. Extract the whole
 `datacron` folder of the ZIP and keep `datacron.exe` with its `_internal-<version>` folder.
 Extracting a new version over an old one leaves the earlier `_internal-<version>` folder, which
-you can delete.
+you can delete. `datacron-windows-x64.exe` is no longer published; a script that downloads it
+must download `datacron-windows-x64.zip` and extract the whole folder.
 
 ### Build the Windows installer
 

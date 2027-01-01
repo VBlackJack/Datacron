@@ -123,6 +123,8 @@ téléchargement autonome par plateforme, sans Python requis, et un fichier `SHA
 Vérifie le téléchargement avec `SHA256SUMS` avant de le lancer. Sous Windows, extrais le dossier
 `datacron` entier : `datacron.exe` a besoin du dossier `_internal-<version>` à côté de lui. Les
 deux autres sont des binaires uniques. Chacun embarque toute la CLI, y compris `datacron setup`.
+`datacron-windows-x64.exe` n'est plus publié ; un script qui le télécharge doit télécharger
+`datacron-windows-x64.zip` et extraire le dossier entier.
 
 ### Prérequis
 

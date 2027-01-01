@@ -122,6 +122,8 @@ standalone download per platform, with no Python required, and a `SHA256SUMS` fi
 Check the download against `SHA256SUMS` before running it. On Windows, extract the whole
 `datacron` folder: `datacron.exe` needs the `_internal-<version>` folder beside it. The other
 two are single binaries. Each bundles the full CLI, including `datacron setup`.
+`datacron-windows-x64.exe` is no longer published; a script that downloads it must download
+`datacron-windows-x64.zip` and extract the whole folder.
 
 ### Requirements
 

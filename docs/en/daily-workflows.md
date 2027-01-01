@@ -129,6 +129,14 @@ reinstalls the candidate on a disposable hosted Windows VM with Python removed f
 PATH, preserves fixture/configuration hashes and checks a fresh installed MCP
 connection. Manual runs also record concurrent-session benchmarks as artifacts.
 
+The silent validation runs in two steps of one job. The first runs every silent scenario except
+the two updates and uploads `install-evidence.json` and the `install-evidence-logs` folder as the
+`install-evidence` artifact; the second runs the two updates and uploads
+`upgrade-evidence.json` and `upgrade-evidence-logs` as `upgrade-evidence`. The log folders hold a
+copy of each program log, current to about a second. A limit inside the machine cannot act when
+the hosted machine itself stops answering: then only the job limit ends the run, and the artifacts
+already uploaded remain.
+
 `scripts/verify_windows_install.py` refuses normal machines unless explicitly opted
 in with both `--allow-install` and `DATACRON_DISPOSABLE_MACHINE=1`, and refuses an
 existing Datacron installation/registry entry. Never use it on a working desktop.
@@ -150,7 +158,8 @@ through the visible wizard; choosing "Keep my current Datacron configuration" af
 The first scenario also starts a server with a temporary folder of its own, kills it, and
 requires that no `_MEI...` folder stayed there.
 
-Two scenarios update an installation, and the workflow passes `--require-upgrade-scenarios`:
+Two scenarios update an installation; the workflow runs them in their own step and passes
+`--require-upgrade-scenarios`:
 
 - `upgrade_from_previous_installer` (`--previous-installer`, `--previous-sha256`): the last
   one-file release, downloaded and checked against a pinned SHA-256, must be seen to leave a

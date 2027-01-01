@@ -134,6 +134,15 @@ PATH d'exécution, vérifie les hashes de configuration et de fixture, puis une 
 MCP fraîche. Les lancements manuels conservent aussi les benchmarks concurrents comme
 artefacts.
 
+La validation silencieuse tient en deux étapes d'un même job. La première exécute tous les
+scénarios silencieux sauf les deux mises à jour et publie `install-evidence.json` et le dossier
+`install-evidence-logs` dans l'artefact `install-evidence` ; la seconde exécute les deux mises à
+jour et publie `upgrade-evidence.json` et `upgrade-evidence-logs` dans `upgrade-evidence`. Les
+dossiers de journaux contiennent une copie de chaque journal de programme, à jour à environ une
+seconde près. Une limite interne à la machine ne peut pas agir quand la machine hébergée elle-même
+cesse de répondre : seule la limite du job met alors fin au lancement, et les artefacts déjà
+publiés restent.
+
 `scripts/verify_windows_install.py` exige simultanément `--allow-install` et
 `DATACRON_DISPOSABLE_MACHINE=1` et refuse une installation ou une clé de registre
 Datacron existante. Ne l'exécute jamais sur un poste de travail habituel. Une VM
@@ -156,8 +165,8 @@ l'assistant visible ; choisir "Garder ma configuration Datacron actuelle" après
 Le premier scénario lance aussi un serveur avec un dossier temporaire à lui, le tue, et exige
 qu'aucun dossier `_MEI...` n'y reste.
 
-Deux scénarios mettent à jour une installation, et le workflow passe
-`--require-upgrade-scenarios` :
+Deux scénarios mettent à jour une installation ; le workflow les exécute dans une étape à part
+et passe `--require-upgrade-scenarios` :
 
 - `upgrade_from_previous_installer` (`--previous-installer`, `--previous-sha256`) : on doit voir
   la dernière version monofichier, téléchargée et comparée à un SHA-256 épinglé, laisser un

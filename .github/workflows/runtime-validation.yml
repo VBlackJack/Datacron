@@ -131,9 +131,10 @@ jobs:
           $actual = (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $env:PREVIOUS_SHA256) { throw "Previous installer has SHA-256 $actual, expected $env:PREVIOUS_SHA256." }
       - name: Verify install and reinstall with runtime PATH restricted
-        # Shorter than the job, to leave time for the upload, and longer than
-        # --total-timeout plus the 120 s after which the validator is ended.
-        timeout-minutes: 17
+        id: silent
+        # Each of these two steps is shorter than the job, to leave time for the uploads, and
+        # longer than its --total-timeout plus the 120 s after which the validator is ended.
+        timeout-minutes: 11
         shell: pwsh
         env:
           DATACRON_DISPOSABLE_MACHINE: '1'
@@ -143,13 +144,42 @@ jobs:
           $lockExe = (Select-String -LiteralPath packaging\windows\ripgrep.lock -Pattern '^exe_sha256=([0-9a-f]{64})\s*$').Matches[0].Groups[1].Value
           if ([string]::IsNullOrEmpty($lockExe)) { throw 'No exe_sha256 found in packaging\windows\ripgrep.lock.' }
           $noticesHash = (Get-FileHash -LiteralPath packaging\windows\ripgrep-notices.txt -Algorithm SHA256).Hash.ToLowerInvariant()
+          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --ripgrep-sha256 $lockExe --ripgrep-notices-sha256 $noticesHash --no-ripgrep-installer dist-installer/Datacron-Setup-no-ripgrep.exe --no-ripgrep-sha256 $noRipgrepHash --require-ripgrep-scenarios --timeout 120 --total-timeout 480 --report install-evidence.json
+          if ($LASTEXITCODE -ne 0) { throw 'Installer verification failed.' }
+      # Uploaded at once: a later freeze of the machine must not take it away.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: install-evidence
+          path: |
+            install-evidence.json
+            install-evidence-logs/
+          retention-days: 7
+      - name: Verify updates between versions
+        # Runs after a failed first step too, so that it does not hide the updates.
+        if: ${{ !cancelled() && steps.silent.outcome != 'skipped' }}
+        timeout-minutes: 13
+        shell: pwsh
+        env:
+          DATACRON_DISPOSABLE_MACHINE: '1'
+        run: |
+          $candidateHash = (Get-FileHash -LiteralPath dist-installer/Datacron-Setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $previous = Join-Path $env:RUNNER_TEMP 'Datacron-Setup-previous.exe'
           $previousHash = (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash.ToLowerInvariant()
           $olderHash = (Get-FileHash -LiteralPath dist-installer/Datacron-Setup-older.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $failingHash = (Get-FileHash -LiteralPath dist-installer/Datacron-Setup-failing.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $rejectingHash = (Get-FileHash -LiteralPath dist-installer/Datacron-Setup-rejecting.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --previous-installer $previous --previous-sha256 $previousHash --older-installer dist-installer/Datacron-Setup-older.exe --older-sha256 $olderHash --failing-installer dist-installer/Datacron-Setup-failing.exe --failing-sha256 $failingHash --rejecting-installer dist-installer/Datacron-Setup-rejecting.exe --rejecting-sha256 $rejectingHash --require-upgrade-scenarios --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --ripgrep-sha256 $lockExe --ripgrep-notices-sha256 $noticesHash --no-ripgrep-installer dist-installer/Datacron-Setup-no-ripgrep.exe --no-ripgrep-sha256 $noRipgrepHash --require-ripgrep-scenarios --timeout 120 --total-timeout 840 --report install-evidence.json
+          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --only upgrade_from_previous_installer --only upgrade_between_runtime_folders --previous-installer $previous --previous-sha256 $previousHash --older-installer dist-installer/Datacron-Setup-older.exe --older-sha256 $olderHash --failing-installer dist-installer/Datacron-Setup-failing.exe --failing-sha256 $failingHash --rejecting-installer dist-installer/Datacron-Setup-rejecting.exe --rejecting-sha256 $rejectingHash --require-upgrade-scenarios --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --timeout 120 --total-timeout 600 --report upgrade-evidence.json
           if ($LASTEXITCODE -ne 0) { throw 'Installer verification failed.' }
+      # Uploaded at once: a later freeze of the machine must not take it away.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: upgrade-evidence
+          path: |
+            upgrade-evidence.json
+            upgrade-evidence-logs/
+          retention-days: 7
       - name: Verify the wizard can be clicked through
         timeout-minutes: 10
         shell: pwsh
@@ -169,4 +199,5 @@ jobs:
           path: |
             *-evidence.json
             install-interactive-evidence-pictures/
+            *-evidence-logs/
           retention-days: 7

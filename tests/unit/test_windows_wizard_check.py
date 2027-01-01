@@ -710,6 +710,7 @@ def test_the_pictures_are_uploaded_with_the_evidence_of_the_wizard() -> None:
     assert upload["with"]["path"].split() == [
         "*-evidence.json",
         "install-interactive-evidence-pictures/",
+        "*-evidence-logs/",
     ]
 
 

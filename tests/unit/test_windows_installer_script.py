@@ -35,6 +35,7 @@ from types import ModuleType
 from typing import Final
 
 import pytest
+import yaml
 
 from datacron.core.config import (
     MEMORY_SUBFOLDER_NAME,
@@ -1480,6 +1481,8 @@ def test_the_validator_is_given_the_upgrade_installers() -> None:
     workflow = (
         Path(__file__).resolve().parents[2] / ".github" / "workflows" / "runtime-validation.yml"
     ).read_text(encoding="utf-8")
+    steps = yaml.safe_load(workflow)["jobs"]["windows-install"]["steps"]
+    (updates,) = [s for s in steps if s.get("name") == "Verify updates between versions"]
 
     for option in (
         "--previous-installer",
@@ -1491,9 +1494,9 @@ def test_the_validator_is_given_the_upgrade_installers() -> None:
         "--rejecting-installer",
         "--rejecting-sha256",
         "--require-upgrade-scenarios",
-        "/DRehearseFailure",
-        "--rehearse-rejection",
     ):
+        assert option in updates["run"], option
+    for option in ("/DRehearseFailure", "--rehearse-rejection"):
         assert option in workflow, option
     assert "f27429e5fdc5ec961478b72493d3e1e4aef05867e187ac5a7e3dbf11a9dc579a" in workflow
 
