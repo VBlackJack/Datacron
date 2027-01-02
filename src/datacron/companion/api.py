@@ -161,6 +161,7 @@ from datacron.indexing.rebuild import (
     IndexRebuildError,
     has_sqlite_sidecars,
     rebuild_index_atomic,
+    remove_rebuild_leftovers,
 )
 from datacron.indexing.reconcile import reconcile
 from datacron.indexing.ripgrep import RipgrepWrapper
@@ -4087,6 +4088,7 @@ async def run_companion_sync(
         resolved_root, settings, locale=locale, use_memory=not has_sqlite_sidecars(db_path)
     )
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(remove_rebuild_leftovers, db_path, settings)
     reader = build_configured_reader(
         resolved_root,
         read_only=False,

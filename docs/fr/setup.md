@@ -201,6 +201,11 @@ datacron index --vault /chemin/vers/vault
 À noter : le serveur MCP répare aussi l'index à la lecture, donc un `index` manuel n'est
 strictement nécessaire que pour le premier peuplement ou après un gros changement hors ligne.
 
+Une note qui n'a pas pu être lue, ou dont le contenu est invalide, est nommée sur une ligne
+d'avertissement après le résultat de `index` et de `reindex` ; la commande réussit quand même. Les
+deux commandes suppriment aussi les bases temporaires qu'une reconstruction interrompue a laissées
+il y a plus d'un jour, sauf en mode lecture seule.
+
 ## 5. Vérifier l'état
 
 ```bash
@@ -224,14 +229,16 @@ Datacron 2026.0714.00
 Avec `DATACRON_LANG=fr`, les libellés sont en français (`initialisé`, `id vault`, `créé`,
 `recherche`, `journal`) ; `vault_root` ne change pas.
 
-Si `initialized: no` (`initialisé: non`) apparaît, lance la commande que `status` affiche sous cette ligne :
-`datacron init`, ou `datacron setup` avec un vault mémoire séparé. Quand elle n'affiche aucune
-commande, ne lance pas `init` : le vault mémoire est absent ou tes assistants IA le gardent ailleurs,
-ou le fichier de réglages d'un assistant est illisible (répare d'abord le fichier qu'elle nomme). Un
-dossier qui n'existe pas est signalé absent, avec le code de sortie `2`. Si `index: not built` ou `empty`,
-relance `datacron index`. Quand ripgrep est introuvable, la ligne `regex:` affiche
-`indexed fallback - ripgrep not found (rg)` (`recherche:` suivi de `repli sur l'index - ripgrep
-introuvable (rg)` en français) et indique comment corriger.
+Si `initialized: no` (`initialisé: non`) apparaît, lance la commande que `status` affiche sous cette
+ligne : `datacron init`, ou `datacron setup` avec un vault mémoire séparé. Quand elle n'affiche
+aucune commande, ne lance pas `init` : le vault mémoire est absent ou tes assistants IA le gardent
+ailleurs, ou le fichier de réglages d'un assistant est illisible (répare d'abord le fichier qu'elle
+nomme). Un dossier qui n'existe pas est signalé absent, avec le code de sortie `2`. `status` vérifie
+aussi les pages du fichier d'index, sans y écrire ; un dégât à l'intérieur même de l'index plein
+texte n'est trouvé que par `datacron doctor`. Si `index: not built` ou `empty`, relance `datacron
+index`. Quand ripgrep est introuvable, la ligne `regex:` affiche `indexed fallback - ripgrep not
+found (rg)` (`recherche:` suivi de `repli sur l'index - ripgrep introuvable (rg)` en français) et
+indique comment corriger.
 
 ## 6. Brancher un client MCP
 

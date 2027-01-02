@@ -98,8 +98,14 @@ _BEARER_SECRET: Final[str] = (
     rf"(?P<secret>{_REDACTED_TAIL}|"
     r"(?!\[REDACTED\][,;.:)\]\"'!?]*+(?:\s|$))[A-Za-z0-9._~+/-]{12,}={0,2})"
 )
+# OpenSSH security-key algorithm names start with "sk-" and are public. Only these
+# exact names are exempt: the right boundary keeps a longer domain or suffix redacted.
+_OPENSSH_SK_ALGORITHM_NAME: Final[str] = (
+    r"sk-(?:ecdsa-sha2-nistp256|ssh-ed25519)(?:-cert-v01)?@openssh\.com(?![\w-]|\.[\w-])"
+)
 _KNOWN_TOKEN: Final[str] = (
     r"\b(?P<secret>(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    rf"(?!{_OPENSSH_SK_ALGORITHM_NAME})"
     r"sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|"
     r"xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|"
     r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|"

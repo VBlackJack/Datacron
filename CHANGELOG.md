@@ -9,6 +9,17 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`datacron status` no longer says that the index is built when pages of its file are damaged.** It said so as long as the notes could be counted. It now also checks the pages, without writing anything, and sends you to `datacron reindex`. Damage inside the full-text part of the index is still found only by `datacron doctor`.
+- **`datacron index` and `datacron reindex` name the notes that they could not read.** A note that another program held was counted as unchanged by `datacron index`, and a note that is not in UTF-8 was named only in the log. Both commands now say how many there are, name the first five and still end with exit code 0.
+- **What an interrupted rebuild of the index leaves is removed.** A `datacron reindex` that was stopped abruptly left a temporary file with the text of your notes beside the index, and nothing removed it. The next update or rebuild of the index, from the command line or the panel, removes the ones that are more than a day old.
+- **The names of OpenSSH security-key algorithms are no longer taken for secrets.** A name such as `sk-ecdsa-sha2-nistp256@openssh.com`, in a note about SSH, was hidden from the assistants and could block a write. Only the exact names are accepted: anything longer, or from another domain, is still hidden.
+- **On Linux and Mac, `datacron setup` moves a write folder named `_Memory` or `_Runbooks` to the memory folder**, as it does for `_memory` and `_runbooks`. Datacron reserves these names whatever their case, so this write folder never worked when the memory has its own folder. **Upgrade**: if an assistant has such a folder in its settings, run `datacron setup` again.
+- **In the panel, "Close" on the emergency copy card works the first time**, even when the list of disks or the size of the copy arrives while the button is held.
+- **The panel no longer suggests a rebuild of the index that it would refuse.** With a damaged index and a `VAULT.yaml` that is not valid, the Vaults & Index page said to rebuild the index, which is refused until that file is corrected. The Home page names the file first, as before.
+- **In the panel, what is on screen says more exactly how old it is.** A refresh that fails because the panel has stopped keeps the last diagnosis, and drops it once the panel answers again. When a new folder is saved but cannot be read right away, the panel says that its state is old instead of keeping the message about the former folder.
+
 ## [2027.0102.00] - 2027-01-02
 
 ### Changed

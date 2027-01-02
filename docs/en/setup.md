@@ -197,6 +197,11 @@ datacron index --vault /path/to/vault
 Note: the MCP server also repairs the index on read, so a manual `index` is strictly needed
 only for the first population or after a large offline change.
 
+A note that could not be read, or whose content is invalid, is named on a warning line after the
+result of `index` and `reindex`; the command still succeeds. Both commands also delete the
+temporary databases that a rebuild stopped half way left more than a day ago, except in read-only
+mode.
+
 ## 5. Check the state
 
 ```bash
@@ -221,7 +226,8 @@ If `initialized: no` appears, run the command that `status` prints under that li
 or `datacron setup` with a separate memory vault. When it prints no command, do not run `init`: the
 memory vault is missing or your AI assistants keep it elsewhere, or the settings file of an assistant
 cannot be read (repair the file it names first). A folder that does not exist is reported as missing,
-with exit code `2`. If `index: not built` or `empty`,
+with exit code `2`. `status` also checks the pages of the index file, without writing to it; damage
+inside the full-text index itself is only found by `datacron doctor`. If `index: not built` or `empty`,
 run `datacron index` again. When ripgrep is not found, the `regex:` line reads
 `indexed fallback - ripgrep not found (rg)` and says how to fix it.
 

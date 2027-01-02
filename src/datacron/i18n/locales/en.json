@@ -1,7 +1,13 @@
 {
   "contradiction": {
     "manual_action": {
-      "target_has_subsections": "Target section contains subsections that patch_note_section cannot replace; edit a subsection manually."
+      "target_has_subsections": "Target section contains subsections that patch_note_section cannot replace; edit a subsection manually.",
+      "index_authority_unavailable": "Indexed note authority is unavailable; rerun scan.",
+      "note_unreadable": "A candidate note is unreadable; inspect manually.",
+      "index_stale": "The index is stale; rerun scan before proposing.",
+      "content_redacted": "Sensitive content was redacted; review this candidate manually.",
+      "target_heading_unaddressable": "Target heading is missing or ambiguous for patch_note_section; edit manually.",
+      "indexed_heading_mismatch": "Indexed heading no longer matches the note."
     },
     "provenance": {
       "contradiction": "CORRECTION",
@@ -692,6 +698,12 @@
       "help": "Build or refresh the FTS5 index for the vault.",
       "progress": "indexed {task.completed:.0f}/{task.total:.0f} notes",
       "done": "Indexed {reindexed} notes ({skipped} unchanged, {deleted} removed) into {db_path} ({duration_ms:.0f} ms)",
+      "unreadable_one": "{count} note could not be read, it may be missing or outdated in the search: {names}.",
+      "unreadable_other": "{count} notes could not be read, they may be missing or outdated in the search: {names}.",
+      "undecodable_one": "{count} note is left out of the search, its content is invalid: {names}. Open it, check its header and save it as UTF-8.",
+      "undecodable_other": "{count} notes are left out of the search, their content is invalid: {names}. Open them, check their header and save them as UTF-8.",
+      "names_and_others_one": "{names} and {count} other",
+      "names_and_others_other": "{names} and {count} others",
       "busy": "The search index is busy: another program is using it. Try again in a moment.",
       "duplicate_id": "Two notes hold the same id {note_id}: {first} and {second}. The search index is not at fault. Change or remove the id line in one of the two, then run the command again.",
       "identity_damaged": "A file of note identities cannot be read. The search index is not at fault. Correct or restore that file, then try again. {detail}",
