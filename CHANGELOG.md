@@ -9,6 +9,10 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Changed
+
+- **The reminder to back up now counts your emergency copies and your locked copies.** When your last backup is older than the delay you chose, a complete copy made since then keeps the reminder quiet: the card names the copy and its date, and `datacron doctor` and `datacron backup list` say the same. The badge "Covered by a copy" shows when the backup folder is there. A failed or incomplete backup keeps its own message. Only complete copies count, and only when a delay is chosen. Copies made with an earlier version are not counted, and the reminder relies on the record of the copy: it does not check that the copy still exists.
+
 ### Fixed
 
 - **`datacron status` no longer says that the index is built when pages of its file are damaged.** It said so as long as the notes could be counted. It now also checks the pages, without writing anything, and sends you to `datacron reindex`. Damage inside the full-text part of the index is still found only by `datacron doctor`.

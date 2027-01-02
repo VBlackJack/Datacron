@@ -102,6 +102,7 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from datacron.backup import printable
+from datacron.backup.counted_copy import count_copy
 from datacron.backup.destinations import (
     ASKED_LOOK_SECONDS,
     FAT_SYSTEMS,
@@ -346,6 +347,22 @@ class _Job(PanelJob):
             created=asked.created,
             not_copied=asked.not_copied,
         )
+        try:
+            count_copy(
+                asked.memory or asked.vault,
+                asked.vault,
+                "emergency",
+                asked.created,
+                missing=result.missing,
+                damaged_journal=result.damaged_journal,
+                folders=result.folders,
+                plain=result.plain,
+            )
+        except Exception as exc:  # the copy is made, whatever recording it does
+            _LOGGER.warning(
+                "The copy could not be recorded for the reminder: %s",
+                strip_prefix_from_error(exc),
+            )
         return {**_done(result), "not_copied": [printable(path) for path in asked.not_copied]}
 
     def answer(self, locale: str) -> dict[str, Any]:

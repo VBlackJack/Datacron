@@ -57,6 +57,7 @@ from datacron.backup.archive import (
     shortened_names,
     validate_entry_path,
 )
+from datacron.backup.counted_copy import folders_with_files
 from datacron.backup.destinations import FAT_SYSTEMS, bounded_look
 from datacron.backup.device import CHUNK_BYTES, FLUSH_EVERY_BYTES, device_digest, flush_file
 from datacron.backup.layout import (
@@ -260,6 +261,10 @@ class CopyResult:
     # The folders inside the copy, and those of this computer they were taken from.
     roles: list[str] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)
+    # The journal of the notes is damaged: it is in the copy, which does not count.
+    damaged_journal: bool = False
+    # The folders of this computer that the copy holds files of.
+    folders: frozenset[str] = frozenset()
 
 
 def new_folder(root: Path, now: datetime) -> Path:
@@ -797,6 +802,16 @@ def _listed_missing(manifest: Manifest, sources: VaultSources) -> list[tuple[str
     return missing
 
 
+def _damaged_journal(manifest: Manifest) -> bool:
+    return any(problem.reason == REASON_DAMAGED_JOURNAL for problem in manifest.problems)
+
+
+def _held_folders(manifest: Manifest, sources: VaultSources) -> frozenset[str]:
+    """Return the folders of this computer that a verified archive holds files of."""
+    roots = {MEMORY_ROLE: sources.memory_base, DOCS_ROLE: sources.vault_root}
+    return folders_with_files(((entry.role, entry.path) for entry in manifest.files), roots)
+
+
 def _plain_roots(
     vault: Path, memory: Path | None, extra: tuple[str, Path] | None = None
 ) -> tuple[list[tuple[str, Path]], list[tuple[str, bool]]]:
@@ -858,6 +873,8 @@ class _Copy:
         self._sent = 0
         # Readable files whose name the usual copy cannot take, as they are opened.
         self._refused: list[tuple[str, Path]] = []
+        # The folder of each role of the usual copy.
+        self._roots: dict[str, Path] = {}
         self._watch = Watch(
             check=progress.check,
             on_send=self._on_send,
@@ -938,9 +955,12 @@ class _Copy:
         self.result.files = len(manifest.files)
         self.result.missing = _listed_missing(manifest, sources)
         self.result.unlocked = self._watch.unlocked
+        self.result.damaged_journal = _damaged_journal(manifest)
+        self.result.folders = _held_folders(manifest, sources)
         self.result.roles = sorted({entry.role for entry in manifest.files})
         self.result.sources = [str(path) for path in (vault, memory) if path is not None]
         roots = {MEMORY_ROLE: sources.memory_base, DOCS_ROLE: sources.vault_root}
+        self._roots = roots
         self._refused = [
             (
                 f"{problem.role}/{problem.path}",
@@ -1030,6 +1050,12 @@ class _Copy:
                 size = 0
         self.result.aside = count
         self.result.files += count
+        if count:
+            failed = {name for name, _is_dir in unread}
+            parts = (item.name.split("/", 1) for item in found if item.name not in failed)
+            self.result.folders |= folders_with_files(
+                ((role, relative) for role, relative in parts), self._roots
+            )
         self.result.missing = [
             item for item in self.result.missing if item[0] not in taken
         ] + unread

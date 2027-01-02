@@ -193,7 +193,9 @@ def read_backup_health(memory_base: Path, documents: Path | None = None) -> Back
             if documents is not None:
                 others = former_backups(read_profiles()[0], documents, memory_base)
                 if others:
-                    return BackupHealth("moved", status_of(others[-1][1], datetime.now(UTC)))
+                    key, former = others[-1]
+                    held = status_of(former, datetime.now(UTC), key=key)
+                    return BackupHealth("moved", held)
             return BackupHealth("none")
         state = _state(status)
         problems = _newest_problems(memory_base) if state == "incomplete" else 0

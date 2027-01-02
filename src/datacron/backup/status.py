@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 import re
 from collections import defaultdict
 from collections.abc import Mapping
@@ -27,6 +26,8 @@ from pathlib import Path
 from typing import Final, Literal
 
 from datacron.backup import BackupError, printable
+from datacron.backup.counted_copy import CountedCopy, read_counted_copy
+from datacron.backup.counted_copy import lexical as _lexical
 from datacron.backup.destinations import is_absent_winerror
 from datacron.backup.settings import (
     DEFAULT_INTERVAL_HOURS,
@@ -121,6 +122,8 @@ class BackupStatus:
     last_error_at: str | None
     late: bool
     emptied: tuple[EmptiedRecord, ...] = ()
+    # The emergency or locked copy that is why this backup is not late.
+    covered_by: CountedCopy | None = None
 
 
 def describe_emptied(status: BackupStatus, *, locale: str) -> list[str]:
@@ -271,19 +274,37 @@ def late_after_hours(profile: BackupProfile) -> int | None:
     return _LATE_INTERVALS * hours
 
 
-def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
+def _recent_copy(profile: BackupProfile, key: str, now: datetime) -> CountedCopy | None:
+    """Return the copy that is newer than the delay the person chose.
+
+    Only with a chosen delay: a copy made by hand must not hide that a scheduled run
+    stopped. Only after a first success: a folder chosen and never used stays said.
+    """
+    days = profile.reminder_days
+    if days is None or days <= 0 or profile.last_success is None:
+        return None
+    copy = read_counted_copy(key, profile.vault_root)
+    if copy is None:
+        return None
+    age = now - datetime.fromisoformat(copy.created)
+    return copy if -_CLOCK_TOLERANCE <= age <= timedelta(days=days) else None
+
+
+def status_of(profile: BackupProfile, now: datetime, *, key: str | None = None) -> BackupStatus:
     """Judge one profile.
 
     A backup never completed is measured from its configuration, or from its last
-    success when the person chose the delay.
+    success when the person chose the delay. With the ``key`` of the profile, a recent
+    emergency or locked copy counts: the backup is then not late.
     """
     success = profile.last_success if reminder_chosen(profile) else None
     reference = profile.last_complete or success or profile.configured_at
     hours = late_after_hours(profile)
     age = None if reference is None else now - datetime.fromisoformat(reference)
-    late = hours is not None and (
-        age is None or age > timedelta(hours=hours) or age < -_CLOCK_TOLERANCE
-    )
+    old = hours is not None and (age is None or age > timedelta(hours=hours))
+    # A clock that moved: late too, but not because the backup is old.
+    late = old or (hours is not None and age is not None and age < -_CLOCK_TOLERANCE)
+    copy = _recent_copy(profile, key, now) if old and key is not None else None
     error, params = _stored_error(profile)
     return BackupStatus(
         vault=profile.memory_root or profile.vault_root,
@@ -292,8 +313,9 @@ def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
         last_error=error,
         last_error_params=params,
         last_error_at=profile.last_error_at,
-        late=late,
+        late=late and copy is None,
         emptied=tuple(profile.emptied),
+        covered_by=copy,
     )
 
 
@@ -304,10 +326,6 @@ def last_run_left_documents_out(profile: BackupProfile) -> bool | None:
     """
     count = profile.documents_left_out
     return None if count is None else count > 0
-
-
-def _lexical(path: str | Path) -> str:
-    return os.path.normcase(os.path.abspath(os.path.expanduser(path)))
 
 
 def profiles_of_documents(
@@ -341,5 +359,5 @@ def backup_status(memory_base: Path, *, now: datetime | None = None) -> BackupSt
     wanted = _lexical(memory_base)
     for key, profile in read_profiles()[0].items():
         if wanted in {_lexical(key), _lexical(profile.memory_root or profile.vault_root)}:
-            return status_of(profile, now or datetime.now(UTC))
+            return status_of(profile, now or datetime.now(UTC), key=key)
     return None

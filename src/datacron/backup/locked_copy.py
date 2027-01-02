@@ -134,6 +134,10 @@ class LockedResult:
     # Write folders that are outside the folders of Datacron.
     outside: list[Path]
     created: datetime
+    # The journal of the notes is damaged: it is in the copy, which does not count.
+    damaged_journal: bool = False
+    # The folders of this computer that the copy holds files of.
+    folders: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,18 +510,21 @@ class _Making:
         """Return what the sealed copy holds, after leaving the text beside it."""
         # A sealed copy has all three: they are set before it gets its name.
         manifest = cast("Manifest", self.manifest)
+        sources = cast("VaultSources", self.sources)
         self.progress.step("finishing")
         return LockedResult(
             path=cast("Path", self.target),
             size=self.size,
             files=len(manifest.files),
-            missing=copying._listed_missing(manifest, cast("VaultSources", self.sources)),
+            missing=copying._listed_missing(manifest, sources),
             sheet=self.sheet,
             checked=self.checked,
             in_use=self.watch.unlocked,
             text=_leave_note(self.folder),
             outside=self.outside,
             created=self.created,
+            damaged_journal=copying._damaged_journal(manifest),
+            folders=copying._held_folders(manifest, sources),
         )
 
 
