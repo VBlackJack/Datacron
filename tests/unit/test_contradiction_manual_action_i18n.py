@@ -23,7 +23,12 @@ from typing import Any
 import pytest
 
 from datacron import contradictions
-from datacron.contradictions import Candidate, SectionAssertion, _resolve_addressability
+from datacron.contradictions import (
+    Candidate,
+    CandidateClass,
+    SectionAssertion,
+    _resolve_addressability,
+)
 from datacron.i18n import SUPPORTED_LOCALES, t
 
 _PREFIX = "contradiction.manual_action."
@@ -78,7 +83,7 @@ def _resolve(
         target=_section("target.md"),
         source=_section("source.md"),
         score=1.0,
-        classification="refinement",
+        classification=CandidateClass.REFINEMENT,
         rationale="rationale",
     )
     notes = {name: (name, "hash") for name in ("target.md", "source.md")} if indexed else {}
