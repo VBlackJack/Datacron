@@ -9,6 +9,11 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The names of OpenSSH security-key algorithms are no longer taken for secrets.** A name such as `sk-ecdsa-sha2-nistp256@openssh.com`, in a note about SSH, was hidden from the assistants and could block a write. Only the exact names are accepted: anything longer, or from another domain, is still hidden.
+- **On Linux and Mac, `datacron setup` moves a write folder named `_Memory` or `_Runbooks` to the memory folder**, as it does for `_memory` and `_runbooks`. Datacron reserves these names whatever their case, so this write folder never worked when the memory has its own folder. **Upgrade**: if an assistant has such a folder in its settings, run `datacron setup` again.
+
 ## [2027.0102.00] - 2027-01-02
 
 ### Changed
