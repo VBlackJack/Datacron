@@ -1375,6 +1375,10 @@ function hidePanelStopped() {
   document.body.removeAttribute("data-stopped");
   const banner = document.getElementById("stopped-banner");
   if (banner) banner.hidden = true;
+  if (DIAGNOSIS_OLD) {
+    DIAGNOSIS_OLD = false;
+    outdateDiagnosis();
+  }
   if (!APP_STATE) return;
   renderBackup(APP_STATE.backup, APP_STATE.read_only);
   renderHome(APP_STATE);
@@ -2237,7 +2241,8 @@ async function readStateAgain() {
 // locks. A question about a new folder (409) is not one. Says whether it was read.
 async function reloadIfDenied(err) {
   const folder = err && err.code === "folder_missing" && err.status !== 409;
-  const index = err && err.code === "index_damaged" && !shownDamage();
+  // With an invalid VAULT.yaml the damage line is hidden, and the file may be repaired by now.
+  const index = err && err.code === "index_damaged" && (configInvalid() || !shownDamage());
   return folder || index ? readStateAgain() : false;
 }
 
@@ -2782,7 +2787,9 @@ function renderVaultsIndexDamage(state) {
   const line = document.getElementById("vaults-index-damaged");
   const key = state.read_only
     ? "home.verdict_index_damaged_read_only" : "home.verdict_index_damaged";
-  line.hidden = Boolean(rdy.folder_missing) || rdy.index_stats.problem !== "damaged";
+  // The server refuses a rebuild on an invalid VAULT.yaml: Home names that problem first.
+  line.hidden = Boolean(rdy.folder_missing) || rdy.index_stats.problem !== "damaged" ||
+    configInvalid(state);
   line.textContent = line.hidden ? "" : i18nText(key);
 }
 
@@ -3552,8 +3559,8 @@ function renderLoadFailure(box, retry) {
 }
 
 // VAULT.yaml as last read: the pages that fail on it say so instead of offering a retry.
-function configInvalid() {
-  const config = APP_STATE && APP_STATE.vault_config_snapshot;
+function configInvalid(state = APP_STATE) {
+  const config = state && state.vault_config_snapshot;
   return Boolean(config && config.valid === false);
 }
 
@@ -3724,6 +3731,8 @@ function renderDoctor(report) {
   DOCTOR_CACHE = report;
   DOCTOR_LOADED = true;
   DOCTOR_DUE = false;
+  // Drawn after any failed state read: the next answer of the panel must not drop it.
+  DIAGNOSIS_OLD = false;
   const badge = document.getElementById("doctor-overall-badge");
   const overall = panelOverall(report);
   badge.textContent = formatText(i18nText("doctor.overall_label"), {
@@ -6628,6 +6637,8 @@ async function measureEmergency(asked) {
     // A courtesy: the copy never waits for it.
     measure = { measured: false };
   }
+  // A held button keeps its click: Close may make this answer stale.
+  while (RESTORE.held) await RESTORE.held;
   if (asked !== EMERGENCY.asked) return;
   EMERGENCY.measure = measure;
   renderEmergency();
@@ -6644,6 +6655,7 @@ async function lookForDisks(kept) {
   try {
     for (let look = 0; look < EMERGENCY_LOOKS; look += 1) {
       const answer = await apiCall("/api/emergency/disks", "POST", {}, true);
+      while (RESTORE.held) await RESTORE.held;
       if (asked !== EMERGENCY.asked) return;
       // The last answers of a slow disk are the last word on "looking".
       if (look === EMERGENCY_LOOKS - 1) answer.looking = false;
@@ -6662,6 +6674,7 @@ async function lookForDisks(kept) {
       if (asked !== EMERGENCY.asked) return;
     }
   } catch (err) {
+    while (RESTORE.held) await RESTORE.held;
     if (asked !== EMERGENCY.asked) return;
     EMERGENCY.error = panelError(err);
     renderEmergency();
@@ -8131,6 +8144,8 @@ function renderState(state) {
 
 // The last read of the state failed: every redraw of what is held says so.
 let STATE_OLD = false;
+// The diagnosis kept while the panel was stopped no longer counts once it answers.
+let DIAGNOSIS_OLD = false;
 
 // What is on screen was true when it was read: it must not pass for the present state.
 function markStateOld() {
@@ -8159,8 +8174,10 @@ async function refreshState(saved) {
     st = await apiCall("/api/state");
   } catch (err) {
     if (APP_STATE && !PANEL_STOPPED) markStateOld();
-    // The action is done all the same, though the page could not be read after it.
-    outdateDiagnosis();
+    // The action is done all the same, though the page could not be read after it. A stopped
+    // panel cannot run the checks again: their result stays until the panel answers.
+    if (PANEL_STOPPED) DIAGNOSIS_OLD = true;
+    else outdateDiagnosis();
     throw err;
   }
   forgetEdits(saved);
@@ -8260,8 +8277,9 @@ function acceptSavedTopology(draft) {
     el.dataset.serverValue = fieldValue(el);
   });
   ACCEPTED_FOLDERS = [];
-  // Saved, and no state is read: the checks looked at the folders of before.
+  // Saved, and no state is read: the checks and the lines on screen are of the former folders.
   outdateDiagnosis();
+  if (!PANEL_STOPPED) markStateOld();
   if (savedFoldersChanged(before, APP_STATE)) INDEX_PENDING = true;
 }
 
