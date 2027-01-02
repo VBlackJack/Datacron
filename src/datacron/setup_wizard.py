@@ -117,6 +117,7 @@ from datacron.installers.env_merge import (
     merge_server_env,
     relocate_memory_write_paths,
     roots_overlap,
+    spell_as_held,
     split_env_paths,
 )
 from datacron.installers.foreign_files import keep_backup
@@ -2752,7 +2753,6 @@ def _relocated_write_paths(
     """
     vault = resolve_or_keep_spelling(vault_root.expanduser())
     memory = resolve_or_keep_spelling(memory_root.expanduser())
-    moved_roots = [(vault / name, memory / name) for name in MEMORY_ROOT_SUBFOLDERS]
     relocated: list[str] = []
     for text in paths:
         candidate = Path(text).expanduser()
@@ -2762,7 +2762,12 @@ def _relocated_write_paths(
         resolved = resolve_or_keep_spelling(candidate)
         resolved_key = _path_key(resolved)
         moved = next(
-            ((old, new) for old, new in moved_roots if resolved_key.is_relative_to(_path_key(old))),
+            (
+                (old, memory / name)
+                for name in MEMORY_ROOT_SUBFOLDERS
+                for old in (vault / spell_as_held(resolved, vault, name),)
+                if resolved_key.is_relative_to(_path_key(old))
+            ),
             None,
         )
         if moved is not None:
@@ -2771,7 +2776,7 @@ def _relocated_write_paths(
             continue
         relocated.append(text)
         if _path_key(vault).is_relative_to(resolved_key):
-            relocated.extend(str(new) for _old, new in moved_roots)
+            relocated.extend(str(memory / name) for name in MEMORY_ROOT_SUBFOLDERS)
     unique: dict[Path | str, str] = {}
     for text in relocated:
         key: Path | str = _path_key(Path(text)) if Path(text).expanduser().is_absolute() else text

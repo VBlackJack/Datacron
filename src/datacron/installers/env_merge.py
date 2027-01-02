@@ -101,6 +101,20 @@ def _paths_inside_any(value: str, vault_roots: Iterable[str]) -> list[str]:
     ]
 
 
+def spell_as_held(resolved: Path, root: Path, subfolder: str) -> str:
+    """Return ``subfolder`` as ``resolved`` spells it right below ``root``, else unchanged.
+
+    A Dual-Vault masks these folders whatever their case, on every system, so a grant
+    on "_Memory" can never work where paths compare case-sensitively. Callers match on
+    this spelling and write the canonical one, which is where the memory vault writes:
+    the result gives what the canonical spelling gives, under an old memory root too,
+    where nothing is masked.
+    """
+    depth = len(root.parts)
+    first = resolved.parts[depth] if len(resolved.parts) > depth else ""
+    return first if first.casefold() == subfolder.casefold() else subfolder
+
+
 def _relocate_memory_subpath(
     text: str,
     old_base: str,
@@ -115,7 +129,7 @@ def _relocate_memory_subpath(
     old_root = resolve_or_keep_spelling(Path(old_base).expanduser())
     new_root = resolve_or_keep_spelling(Path(new_base).expanduser())
     for subfolder in subfolders:
-        old_sub = old_root / subfolder
+        old_sub = old_root / spell_as_held(resolved, old_root, subfolder)
         old_sub_key = _normalized(str(old_sub))
         if resolved_key.is_relative_to(old_sub_key):
             tail = resolved.parts[len(old_sub.parts) :]
