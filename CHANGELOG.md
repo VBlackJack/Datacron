@@ -9,6 +9,12 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Fixed
+
+- **In the panel, "Close" on the emergency copy card works the first time**, even when the list of disks or the size of the copy arrives while the button is held.
+- **The panel no longer suggests a rebuild of the index that it would refuse.** With a damaged index and a `VAULT.yaml` that is not valid, the Vaults & Index page said to rebuild the index, which is refused until that file is corrected. The Home page names the file first, as before.
+- **In the panel, what is on screen says more exactly how old it is.** A refresh that fails because the panel has stopped keeps the last diagnosis, and drops it once the panel answers again. When a new folder is saved but cannot be read right away, the panel says that its state is old instead of keeping the message about the former folder.
+
 ## [2027.0102.00] - 2027-01-02
 
 ### Changed
