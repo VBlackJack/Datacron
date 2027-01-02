@@ -9,13 +9,16 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+## [2027.0102.00] - 2027-01-02
+
 ### Changed
 
-- **The Windows download is now a ZIP, `datacron-windows-x64.zip`, instead of `datacron-windows-x64.exe`.** It holds one `datacron` folder: `datacron.exe`, its `_internal-<version>` folder and the licence notices. **Upgrade**: a script that downloads the `.exe` must take the ZIP, extract the whole folder and keep both together. If an assistant starts a copy of the old `.exe`, run `datacron setup` from the new folder.
+- **The Windows program without installer is now a ZIP, `datacron-windows-x64.zip`, instead of `datacron-windows-x64.exe`.** The installer, `Datacron-Setup.exe`, keeps its name. The ZIP holds one `datacron` folder: `datacron.exe`, its `_internal-<version>` folder and the licence notices. **Upgrade**: a script that downloads the `.exe` must take the ZIP and extract the whole folder. Do not copy `datacron.exe` alone over the old file: it does not start without the folder beside it. If an assistant or the daily backup starts a copy of the old `.exe`, open PowerShell in the new folder and run `.\datacron.exe setup`. If you use the daily backup, also run `.\datacron.exe backup schedule`, with `--at` if you chose another time. Restart your assistants, and only then delete the old `.exe`.
+- **The Windows installer always closes a Datacron that runs from its folder**, the panel and a running backup included, and now also with `/NOCLOSEAPPLICATIONS`. **Upgrade**: let a running backup finish before you start the installer, and reopen your assistants afterwards.
 
 ### Fixed
 
-- **The Windows program no longer unpacks itself into the temporary folder at each start.** It was one file, which copied about 39 MB into a `_MEI...` folder of `%TEMP%` each time it started, and left it there when an assistant stopped it abruptly: thousands of folders could pile up. The program is now installed with its runtime in `_internal-<version>` beside it. An update removes the folder of the earlier version, and an update that aborts, or whose new program is incomplete, does not start or hangs (a file skipped in the wizard), leaves the earlier version working. **Upgrade**: run the new installer; your assistants need no change, and a session left open during the update must be reopened. The folders already left in `%TEMP%` are not deleted: restart the computer, then delete the `_MEI...` folders before you open other programs.
+- **The Windows program no longer unpacks itself into the temporary folder at each start.** It was one file, which copied about 39 MB into a `_MEI...` folder of `%TEMP%` each time it started, and left it there when an assistant stopped it abruptly: thousands of folders could pile up. The program is now installed with its runtime in `_internal-<version>` beside it. An update removes the folder of the earlier version, or leaves it until the next update when a program still uses it. If the update stops with an error, or if the new program is incomplete (a file skipped in the wizard) or does not answer within two minutes, the installer puts the earlier version back. **Upgrade**: run the new installer; your assistants need no change, and a session left open during the update must be reopened. If the computer stops during the update, or if an antivirus removed a file and Datacron no longer starts, run the installer again. The folders already left in `%TEMP%` are not deleted: restart the computer, then delete the `_MEI...` folders before you open other programs.
 
 ## [2026.1229.00] - 2026-12-29
 
