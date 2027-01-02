@@ -9,6 +9,12 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`datacron status` no longer says that the index is built when pages of its file are damaged.** It said so as long as the notes could be counted. It now also checks the pages, without writing anything, and sends you to `datacron reindex`. Damage inside the full-text part of the index is still found only by `datacron doctor`.
+- **`datacron index` and `datacron reindex` name the notes that they could not read.** A note that another program held was counted as unchanged by `datacron index`, and a note that is not in UTF-8 was named only in the log. Both commands now say how many there are, name the first five and still end with exit code 0.
+- **What an interrupted rebuild of the index leaves is removed.** A `datacron reindex` that was stopped abruptly left a temporary file with the text of your notes beside the index, and nothing removed it. The next update or rebuild of the index, from the command line or the panel, removes the ones that are more than a day old.
+
 ## [2027.0102.00] - 2027-01-02
 
 ### Changed

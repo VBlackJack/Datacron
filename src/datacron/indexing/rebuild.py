@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sqlite3
 import sys
 from collections.abc import Callable
@@ -28,6 +29,7 @@ if sys.platform == "win32":
     import ctypes
     from ctypes import wintypes
 
+from datacron.backup.leftovers import remove_leftovers
 from datacron.core.config import Settings, VaultConfig
 from datacron.core.durability import WritePolicy, probe_directory_durability, single_attempt_reads
 from datacron.core.logger import get_logger
@@ -46,6 +48,7 @@ __all__ = [
     "RebuildStats",
     "has_sqlite_sidecars",
     "rebuild_index_atomic",
+    "remove_rebuild_leftovers",
 ]
 
 _LOGGER = get_logger(__name__)
@@ -160,6 +163,7 @@ async def rebuild_index_atomic(
 ) -> RebuildStats:
     """Build a complete temp index, validate it, then atomically replace live DB."""
     root, db_path = _prepare_rebuild_roots(vault_root, settings)
+    remove_rebuild_leftovers(db_path, settings)
     previous_generation = await _read_generation(db_path)
     temp_path = _temporary_db_path(db_path)
     temp_store = SQLiteFTS5Store(
@@ -402,6 +406,27 @@ def _sqlite_sidecars(db_path: Path) -> tuple[Path, ...]:
 
 def _temporary_db_path(db_path: Path) -> Path:
     return db_path.with_name(f".{db_path.name}.{uuid4().hex}.rebuild")
+
+
+def remove_rebuild_leftovers(db_path: Path, settings: Settings) -> None:
+    """Delete the old temporary databases that killed rebuilds of ``db_path`` left.
+
+    They hold the text of notes. Only where writes are allowed, and never raising:
+    cleaning up must not stop an indexing command. A running rebuild keeps writing,
+    so its file is not a day old. One suspended that long only fails to publish,
+    and the live index stays.
+    """
+    try:
+        durability = probe_directory_durability(db_path.parent)
+    except OSError:
+        return
+    if not WritePolicy(settings, durability).writes_allowed:
+        return
+    # The name given by _temporary_db_path, alone or with a SQLite side file suffix.
+    name = re.compile(
+        rf"\.{re.escape(db_path.name)}\.[0-9a-f]{{32}}\.rebuild(?:-wal|-shm|-journal)?"
+    )
+    remove_leftovers(db_path.parent, name)
 
 
 def longest_rebuild_path(db_path: Path) -> Path:

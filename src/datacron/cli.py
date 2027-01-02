@@ -43,6 +43,7 @@ from rich.console import Console
 from rich.progress import Progress, TaskID, TextColumn
 
 from datacron import __version__, cli_support
+from datacron.backup import printable
 from datacron.backup_health import moved_notice
 from datacron.bootstrap import ConfigCopyError, initialize_vault
 from datacron.cli_backup import refuse_backup_run, register_backup_commands
@@ -100,6 +101,7 @@ from datacron.core.policy import (
     resolve_or_keep_spelling,
 )
 from datacron.core.scope import LinkedPathError, SingleTenantVaultScope
+from datacron.core.security import SecretRedactor
 from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
     ULID_SIDECAR_FILENAME,
@@ -1489,6 +1491,27 @@ def _unusable_index_label(db_path: Path, exc: Exception) -> str:
     return t("cli.status.index_corrupt")
 
 
+async def _index_page_problem(db_path: Path) -> str | None:
+    """Return the status label of what is wrong in the pages of the index, or ``None``.
+
+    Counting the notes reads one table, so the pages are checked too, in the fast form:
+    it does not see damage inside the full-text index, which `datacron doctor` does.
+    """
+    from datacron import doctor  # noqa: PLC0415
+
+    try:
+        finding = await asyncio.to_thread(doctor.quick_check_index, db_path)
+    except (OSError, sqlite3.DatabaseError) as exc:
+        return _unusable_index_label(db_path, exc)
+    if finding is None:
+        return None
+    _LOGGER.warning("Index at %s did not pass its page check: %s", db_path, finding)
+    # A page that could not be read proves nothing about what the file holds.
+    if doctor.finding_is_damage(finding):
+        return t("cli.status.index_corrupt")
+    return t("cli.status.index_unavailable")
+
+
 async def _index_status_label(db_path: Path) -> str:
     """Describe the index without touching it.
 
@@ -1510,6 +1533,10 @@ async def _index_status_label(db_path: Path) -> str:
         return _unusable_index_label(db_path, exc)
     finally:
         await store.close()
+
+    problem = await _index_page_problem(db_path)
+    if problem is not None:
+        return problem
 
     if stats.note_count > 0:
         return t("cli.status.index_built", notes=stats.note_count, chunks=stats.chunk_count)
@@ -1690,6 +1717,8 @@ _EXIT_DEVIATIONS_FOUND: Final[int] = 1
 _EXIT_CONFIGURATION_ERROR: Final[int] = 2
 _PARAMETER_SOURCE_COMMAND_LINE: Final[str] = "COMMANDLINE"
 _EXIT_SCRUB_ANOMALIES: Final[int] = 2
+# Enough to recognize the notes that were left out, without filling the terminal.
+_LEFT_OUT_NOTES_NAMED: Final[int] = 5
 # Not the configuration code: for the scrubber that one already means "anomalies found".
 _EXIT_SCRUB_FAILED: Final[int] = 1
 # compact-memory --apply ran to the end but left notes uncompacted; 1 stays "failed".
@@ -1930,6 +1959,36 @@ async def _run_scrub(vault_root: Path, settings: Settings) -> ScrubState:
         await store.close()
 
 
+def _named_notes(paths: set[str], settings: Settings) -> str:
+    """Name the first of ``paths``, redacted and safe to show, and count the others."""
+    shown = sorted(paths)[:_LEFT_OUT_NOTES_NAMED]
+    if SecretRedactor.retrieval_enabled(settings):
+        shown = SecretRedactor.from_settings(settings).redact_value(shown)
+    names = ", ".join(printable(name) for name in shown)
+    others = len(paths) - len(shown)
+    if not others:
+        return names
+    form = "one" if others == 1 else "other"
+    return t(f"cli.index.names_and_others_{form}", names=names, count=others)
+
+
+def _report_left_out_notes(unreadable: set[str], undecodable: set[str], settings: Settings) -> None:
+    """Warn about the notes an index pass could not take, one line for each cause."""
+    for cause, paths in (("unreadable", unreadable), ("undecodable", undecodable)):
+        if not paths:
+            continue
+        form = "one" if len(paths) == 1 else "other"
+        typer.secho(
+            t(
+                f"cli.index.{cause}_{form}",
+                count=len(paths),
+                names=_named_notes(paths, settings),
+            ),
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+
+
 async def _run_index(
     vault_root: Path,
     *,
@@ -1940,12 +1999,17 @@ async def _run_index(
     from datacron.core.paths import sidecar_index_db  # noqa: PLC0415
     from datacron.indexing.chunker import MarkdownChunker  # noqa: PLC0415
     from datacron.indexing.fts5_store import SQLiteFTS5Store  # noqa: PLC0415
-    from datacron.indexing.rebuild import rebuild_index_atomic  # noqa: PLC0415
+    from datacron.indexing.rebuild import (  # noqa: PLC0415
+        rebuild_index_atomic,
+        remove_rebuild_leftovers,
+    )
     from datacron.indexing.reconcile import reconcile  # noqa: PLC0415
 
     active_settings = settings or _settings_for_cli_vault(get_settings(), vault_root)
     db_path = sidecar_index_db(vault_root, settings=active_settings)
     config = _load_vault_yaml_or_exit(vault_root, settings=active_settings) or VaultConfig()
+    unreadable: set[str] = set()
+    undecodable: set[str] = set()
     if drop_first:
         started = time.perf_counter()
         with _index_progress() as progress:
@@ -1954,6 +2018,8 @@ async def _run_index(
                 active_settings,
                 config,
                 progress=progress,
+                unreadable_paths=unreadable,
+                undecodable_paths=undecodable,
             )
         duration_ms = (time.perf_counter() - started) * 1000.0
         _print(
@@ -1965,6 +2031,7 @@ async def _run_index(
                 duration_ms=duration_ms,
             )
         )
+        _report_left_out_notes(unreadable, undecodable, active_settings)
         _LOGGER.info(
             "cli.reindex completed (vault=%s notes=%d chunks=%d generation=%d duration_ms=%.1f)",
             vault_root,
@@ -1978,6 +2045,7 @@ async def _run_index(
     reader = build_configured_reader(vault_root, settings=active_settings)
     chunker = MarkdownChunker(max_tokens=active_settings.chunk_max_tokens)
     store = SQLiteFTS5Store(term_map=config.query_expansion, archive_tags=config.archive_tags)
+    remove_rebuild_leftovers(db_path, active_settings)
     await store.open(db_path)
     started = time.perf_counter()
     try:
@@ -1988,6 +2056,8 @@ async def _run_index(
                 chunker,
                 mtime_gate=True,
                 progress=progress,
+                unreadable_paths=unreadable,
+                undecodable_paths=undecodable,
             )
         words_forgotten = await store.purge_deleted_words()
     finally:
@@ -1998,12 +2068,14 @@ async def _run_index(
         t(
             "cli.index.done",
             reindexed=stats["reindexed_notes"],
-            skipped=stats["skipped_notes"],
+            # The pass counts a note it could not read among the ones it skipped.
+            skipped=stats["skipped_notes"] - len(unreadable),
             deleted=stats["deleted_notes"],
             db_path=db_path,
             duration_ms=duration_ms,
         )
     )
+    _report_left_out_notes(unreadable, undecodable, active_settings)
     if not words_forgotten:
         typer.secho(t("cli.index.words_left"), fg=typer.colors.YELLOW, err=True)
     _LOGGER.info(
