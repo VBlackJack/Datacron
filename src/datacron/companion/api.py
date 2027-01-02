@@ -595,6 +595,10 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_remind_days_other",
             "backup_remind_never",
             "backup_remind_hint",
+            "backup_remind_copies",
+            "backup_covered_emergency",
+            "backup_covered_locked",
+            "backup_badge_covered",
             "backup_remind_saved",
             "backup_remind_unset",
             "backup_remind_due",
@@ -3610,6 +3614,7 @@ def _backup_view(
             look = None if ahead is None else ahead(deadline)
             view.update(_destination_view(key, profile, status, look))
             view.update(_reminder_view(profile, health.state, status.late, view["away"]))
+            view.update(_copy_view(profile, status, view["away"]))
             view["reminder"]["vault"] = _card_vault(settings.memory_root or vault_root, key)
             view["last_copy"] = last_copy
             view["new_destination"] = _nothing_in_destination(profile)
@@ -3680,6 +3685,20 @@ def _reminder_view(
         "reminder": {"options": options, "selected": selected},
         "due": passed and (state == "late" or (state == "failed" and away is not None)),
     }
+
+
+def _copy_view(
+    profile: BackupProfile, status: BackupStatus, away: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Say whether copies count for the reminder, and which one makes this backup not late."""
+    # A copy counts only against a delay the person chose.
+    view: dict[str, Any] = {"copies_count": bool(profile.reminder_days)}
+    if status.covered_by is not None:
+        view["covered"] = asdict(status.covered_by)
+        # Nothing is normal between two backups once the chosen delay has passed.
+        if away is not None:
+            away["normal"] = False
+    return view
 
 
 def _earlier_archives(state: str, documents: Path, memory_base: Path) -> dict[str, Any]:

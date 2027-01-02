@@ -120,6 +120,7 @@ from typing import Any, Final, cast
 
 from datacron.backup import BackupError, destinations, printable
 from datacron.backup import emergency as copying
+from datacron.backup.counted_copy import count_copy
 from datacron.backup.emergency import ARCHIVE_NAME, PLAIN_NAME, CopyFailedError, measure
 from datacron.backup.locked_copy import (
     LastCopy,
@@ -225,6 +226,21 @@ class _Job(emergency.PanelJob):
         except Exception as exc:  # the copy is made, whatever remembering it does
             _LOGGER.warning(
                 "The last copy could not be remembered: %s", strip_prefix_from_error(exc)
+            )
+        try:
+            count_copy(
+                asked.memory or asked.vault,
+                asked.vault,
+                "locked",
+                result.created,
+                missing=result.missing,
+                damaged_journal=result.damaged_journal,
+                folders=result.folders,
+            )
+        except Exception as exc:  # the copy is made, whatever recording it does
+            _LOGGER.warning(
+                "The copy could not be recorded for the reminder: %s",
+                strip_prefix_from_error(exc),
             )
         return {**_done(result), "not_copied": [printable(path) for path in asked.not_copied]}
 

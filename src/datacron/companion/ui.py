@@ -709,7 +709,9 @@ _HTML_BODY: Final[str] = """
         <div id="row-backup-remind" hidden>
           <label for="sel-backup-remind" data-i18n="home.backup_remind_label"></label>
           <select id="sel-backup-remind" aria-describedby="backup-remind-hint"></select>
-          <p class="hint" id="backup-remind-hint" data-i18n="home.backup_remind_hint"></p>
+          <p class="hint" id="backup-remind-hint"><span
+            data-i18n="home.backup_remind_hint"></span> <span id="backup-remind-copies"
+            data-i18n="home.backup_remind_copies" hidden></span></p>
         </div>
         <div id="backup-choice" hidden>
           <h3 id="backup-choice-title" tabindex="-1" data-i18n="backups.choose_title"></h3>
@@ -5246,6 +5248,12 @@ function renderBackup(backup, readOnly) {
     text = said ? "" : formatText(i18nText("home.backup_" + key), {
       date: backupDate(view.last_error_at), reason: view.reason || "", old: view.old || "" });
   }
+  // Said where it reads well: a failed or incomplete backup keeps its own sentences.
+  const covered = Boolean(view.covered) && (away || view.state === "ok");
+  if (covered) {
+    text = [text, formatText(i18nText("home.backup_covered_" + view.covered.kind),
+      { date: formatWhen(view.covered.created) })].filter(Boolean).join(" ");
+  }
   if (view.unaccepted) {
     text = [text, i18nText("home.backup_unaccepted")].filter(Boolean).join(" ");
   }
@@ -5254,8 +5262,10 @@ function renderBackup(backup, readOnly) {
   // A failed check of a copy stays in the badge: it is true with the disk away too.
   // A due reminder is no failure: it is said as calmly as a folder that is not there.
   const quiet = (due && "late") || (away && "away") || (back && "back");
-  const [kind, word] = quiet && !(view.last_copy && view.last_copy.check_failed)
+  let [kind, word] = quiet && !(view.last_copy && view.last_copy.check_failed)
     ? ["info", quiet] : backupBadge(view);
+  // "Up to date" would be untrue: the copy is why nothing is asked for.
+  if (covered && word === "ok") [kind, word] = ["info", "covered"];
   setBadge(document.getElementById("backup-badge"), kind || "info",
     kind && !PANEL_STOPPED ? i18nText("home.backup_badge_" + word) : "");
   document.getElementById("backup-card").setAttribute("data-state",
@@ -5320,6 +5330,7 @@ function renderBackup(backup, readOnly) {
   // A row whose button is hidden would still leave its gap in the card.
   const listable = BACKUP_LIST_STATES.includes(view.state);
   BACKUP_REMINDER = (choosable && listable && view.reminder) || null;
+  document.getElementById("backup-remind-copies").hidden = !view.copies_count;
   renderBackupReminder();
   document.getElementById("row-backup-list").hidden = !listable;
   // An open list would keep its rows and command with no button left to close it.
@@ -6686,6 +6697,8 @@ function adoptEmergencyJob(job) {
   EMERGENCY.open = true;
   renderEmergency();
   if (job.status === "running") followEmergency();
+  // Ended while this page was not following it.
+  else refreshBackupCard(job);
 }
 
 function cardHoldsFocus(id) {
@@ -6760,7 +6773,29 @@ async function dropJob(view, path, adopt, render) {
   return true;
 }
 
+// The copies already answered for: a job is adopted again at each reading of the state.
+const COPIES_READ_FOR = new Set();
+
+// A copy that has just ended may be why the card no longer asks for a backup, or no longer
+// says that it is late. Only that card is read again: what is typed or open elsewhere stays.
+async function refreshBackupCard(job) {
+  const shown = APP_STATE;
+  if (!job || job.status !== "done") return;
+  const copy = JSON.stringify([job.kind, job.disk, job.folder, job.name, job.date]);
+  if (COPIES_READ_FOR.has(copy)) return;
+  if (!shown || !shown.backup || !(shown.backup.due || shown.backup.late)) return;
+  COPIES_READ_FOR.add(copy);
+  try {
+    shown.backup = (await apiCall("/api/state", "GET", null, true)).backup;
+  } catch (err) {
+    COPIES_READ_FOR.delete(copy); // the card keeps what it had, and may be asked again
+    return;
+  }
+  if (APP_STATE === shown) renderBackup(shown.backup, shown.read_only);
+}
+
 async function announceEmergencyEnd(inside) {
+  refreshBackupCard(EMERGENCY.job);
   renderRestore();
   renderLocked();
   await announceEnd(EMERGENCY, inside, "emergency-now", emergencyOutcome);

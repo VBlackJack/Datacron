@@ -892,6 +892,8 @@ function adoptLockedJob(job) {
   renderLocked();
   if (job.status === "running") followLocked();
   else if (job.status === "done" && !LOCKED.look) readLockedPlaces();
+  // Ended while this page was not following it.
+  if (job.status !== "running") refreshBackupCard(job);
 }
 
 function lockedMadeNow(job) {
@@ -902,6 +904,7 @@ function lockedMadeNow(job) {
 
 async function announceLockedEnd(inside) {
   lockedMadeNow(LOCKED.job);
+  refreshBackupCard(LOCKED.job);
   renderLocked();
   renderEmergency();
   renderRestore();

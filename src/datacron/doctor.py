@@ -27,7 +27,7 @@ import sqlite3
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -1718,6 +1718,12 @@ def _check_backup(
     if state == "waiting" and _has_archives(memory_root or vault_root):
         said = "waiting_again"
     summary = t(f"doctor_check.backup_{said}_summary", locale=locale, **values)
+    copy = None if status is None else status.covered_by
+    # Not "up to date": a copy is why the backup is not late.
+    if state == "ok" and copy is not None:
+        details["covered_by"] = asdict(copy)
+        key = f"doctor_check.backup_covered_{copy.kind}_summary"
+        summary = t(key, locale=locale, copied=copy.created, **values)
     # An incomplete backup can also be late, and each needs saying.
     if state == "incomplete" and status is not None and status.late:
         summary += " " + t("doctor_check.backup_also_late", locale=locale)

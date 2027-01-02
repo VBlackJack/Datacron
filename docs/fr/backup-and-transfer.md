@@ -48,6 +48,11 @@ quand le système ne dit rien, un disque monté sous `/media` ou `/run/media` co
 autres indiquent qu'ils sont peut-être à l'intérieur de cet ordinateur. La copie est relue après
 l'écriture, mais pas sur le disque lui-même.
 
+Une copie d'urgence complète compte aussi pour le
+[rappel de sauvegarde](#5-les-voir-dans-le-companion), quand tu y as choisi un délai. Un simple ZIP,
+une copie incomplète ou une copie faite avec une version antérieure ne comptent pas. Le rappel se
+fie à ce que Datacron a noté à la fin de la copie : il ne vérifie pas que la copie existe encore.
+
 Pour retrouver les notes dans Datacron, suis la section suivante.
 
 ## Une copie verrouillée, pour internet ou une clé
@@ -102,8 +107,11 @@ les copies d'urgence restent lisibles. Sur un compte en ligne ou un disque amovi
 reconnaît, la page te prévient quand elle y trouve tes dossiers de notes ou des sauvegardes de
 Datacron. Elle ne voit pas tout : regarde toi-même.
 
-Chaque copie est un nouveau fichier. Datacron n'en fait aucune de lui-même, n'efface pas les
-anciennes, et le rappel de sauvegarde ne les compte pas.
+Chaque copie est un nouveau fichier. Datacron n'en fait aucune de lui-même et n'efface pas les
+anciennes. Une copie complète compte pour le [rappel de sauvegarde](#5-les-voir-dans-le-companion),
+quand tu y as choisi un délai. Une copie incomplète, ou faite avec une version antérieure, ne compte
+pas. Le rappel se fie à ce que Datacron a noté à la fin de la copie : il ne vérifie pas que la copie
+existe encore.
 
 **Pour retrouver les notes**, voir [la section suivante](#retrouver-tes-notes-depuis-une-copie).
 
@@ -798,7 +806,8 @@ datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 
 `list` montre, par vault, la dernière sauvegarde complète, le dernier succès, la dernière erreur,
 et **EN RETARD** quand aucune sauvegarde complète n'a eu lieu depuis deux intervalles, ou depuis le
-délai du rappel choisi dans le Companion. Il cherche
+délai du rappel choisi dans le Companion. Quand une copie d'urgence ou verrouillée complète
+compte pour le rappel, il le dit avec la date de la copie au lieu de **EN RETARD**. Il cherche
 aussi la dernière archive complète : il dit quand elle est absente ou a échoué à son contrôle, et ce
 qui reste, ou que la destination n'est pas branchée ou n'est pas le dossier préparé. Une copie
 complète plus récente présente sur cet ordinateur est nommée en premier. La date seule n'est que
@@ -877,6 +886,19 @@ la première sauvegarde réussie, une sauvegarde est en retard après deux fois 
 réglages, deux jours par défaut, ce qui convient à un passage quotidien. Quand toutes les sauvegardes
 faites jusque-là sont incomplètes, le délai choisi compte depuis la dernière qui a réussi. Quand tu as réglé ton propre intervalle, la liste montre le
 délai qu'il donne.
+
+**Une copie d'urgence ou verrouillée complète compte aussi.** Quand la dernière sauvegarde est plus
+vieille que le délai choisi, et qu'une telle copie ne l'est pas, rien ne dit qu'il est temps de
+sauvegarder : la carte nomme la copie et sa date, et affiche le badge **Couvert par une copie** quand
+le dossier des sauvegardes est là. Une sauvegarde en échec ou incomplète garde son propre message. Une
+copie faite pendant qu'un assistant écrivait compte quand même, même si ses tout derniers changements
+peuvent manquer. Seules les copies
+complètes comptent, seulement quand un délai est choisi (jamais avec l'intervalle seul, pour qu'un
+passage quotidien qui s'arrête se voie), et seulement après une première sauvegarde réussie. Les
+copies faites avec une version antérieure ne sont pas comptées. Le rappel se fie à ce que Datacron a
+noté à la fin de la copie : il ne vérifie pas que la copie existe encore. Une copie ne change ni les
+dates ni les erreurs de la sauvegarde régulière, et elle ne compte pas quand un dossier dont la
+sauvegarde contient des fichiers n'en a aucun dans la copie.
 
 **Un autre disque à la même place** est traité comme un autre dossier : la revue dit que les archives
 inscrites n'y sont pas, et elles restent inscrites pour le disque qui les porte. Un dossier que le

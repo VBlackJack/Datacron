@@ -1584,6 +1584,9 @@ def _show_status(status: BackupStatus, profile: BackupProfile) -> None:
             t("cli.backup.status_error", date=failed_at, detail=detail),
             fg=typer.colors.RED,
         )
+    if status.covered_by is not None:
+        date = _local_moment(status.covered_by.created)
+        typer.echo(t(f"cli.backup.status_covered_{status.covered_by.kind}", date=date))
     if status.late:
         hours = late_after_hours(profile)
         typer.secho(t("cli.backup.status_late", hours=hours), fg=typer.colors.RED)
@@ -1604,8 +1607,8 @@ def list_command(
         profiles: list[BackupProfile] = []
         # Rows whose folder exists and is not the prepared one; the JSON does not say it.
         elsewhere: set[Path] = set()
-        for profile in _selected_to_list(vault, memory_vault).values():
-            health.append(status_of(profile, now))
+        for key, profile in _selected_to_list(vault, memory_vault).items():
+            health.append(status_of(profile, now, key=key))
             profiles.append(profile)
             foreign = _foreign_destination(profile)
             for record in sorted(profile.archives, key=lambda r: r.created, reverse=True):

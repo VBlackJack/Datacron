@@ -46,6 +46,11 @@ the system says nothing, a disk mounted under `/media` or `/run/media` counts to
 that they are perhaps inside this computer. The copy is read again after it is written, but not
 from the disk itself.
 
+A complete emergency copy also counts for the [reminder to back up](#5-see-them-in-the-companion),
+when you chose a delay there. A plain ZIP, a copy that is not complete, or one made with an earlier
+version does not. The reminder relies on what Datacron recorded when the copy ended: it does not
+check that the copy still exists.
+
 To get the notes back in Datacron, follow the next section.
 
 ## A locked copy, for the internet or a stick
@@ -95,8 +100,10 @@ copies stay readable. On an online account or a removable disk that Datacron rec
 warns you when it finds your notes folders or Datacron backups there. It does not see everything:
 look yourself.
 
-Each copy is a new file. Datacron makes none by itself, deletes none of the old ones, and the
-reminder to back up does not count them.
+Each copy is a new file. Datacron makes none by itself and deletes none of the old ones. A complete
+copy counts for the [reminder to back up](#5-see-them-in-the-companion), when you chose a delay there.
+A copy that is not complete, or one made with an earlier version, does not count. The reminder relies
+on what Datacron recorded when the copy ended: it does not check that the copy still exists.
 
 **To get the notes back**, see [the next section](#get-your-notes-back-from-a-copy).
 
@@ -746,7 +753,9 @@ datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 
 `list` shows, per vault, the last complete backup, the last success, the last error, and **LATE**
 when no complete backup happened within twice the interval, or within the reminder chosen in the
-Companion. It also looks for the last complete
+Companion. When a complete emergency or locked copy
+counts for the reminder, it says so with the date of the copy instead of **LATE**. It also looks for
+the last complete
 archive: it says when that archive is missing or failed its check, and what is left, or that the
 destination is not connected or is not the folder that was prepared. A newer complete copy on this
 computer is named first. The date alone is only the recorded one. It reads only the table of contents
@@ -819,6 +828,17 @@ it. Nothing opens by itself: no window, no message. Without a choice in this lis
 first successful backup, a backup is late after twice the interval of the settings, two days by
 default, which suits a daily run. When every backup so far is incomplete, the delay you chose counts
 from the last one that succeeded. When you set your own interval, the list shows the delay it gives.
+
+**A complete emergency or locked copy also counts.** When the last backup is older than the delay you
+chose, and such a copy is not, nothing says that it is time to back up: the card names the copy and
+its date, and shows the badge **Covered by a copy** when the backup folder is there. A failed or
+incomplete backup keeps its own message. A copy made while an assistant was writing still counts,
+though its very last changes may be missing. Only complete copies count, only when a delay is chosen (never with
+the interval alone, so that a daily run that stops is seen), and only after a first successful backup.
+Copies made with an earlier version are not counted. The reminder relies on what Datacron recorded
+when the copy ended: it does not check that the copy still exists. A copy does not change the dates or
+the errors of the regular backup, and it does not count when a folder that the backup holds files from
+has none in the copy.
 
 **Another disk in the same place** is taken as another folder: the review says that the recorded
 archives are not in it, and they stay listed for the disk that holds them. A folder that the
