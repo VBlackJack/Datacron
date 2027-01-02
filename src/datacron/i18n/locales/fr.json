@@ -1,7 +1,13 @@
 {
   "contradiction": {
     "manual_action": {
-      "target_has_subsections": "La section cible contient des sous-sections que patch_note_section ne peut pas remplacer ; modifier une sous-section manuellement."
+      "target_has_subsections": "La section cible contient des sous-sections que patch_note_section ne peut pas remplacer ; modifier une sous-section manuellement.",
+      "index_authority_unavailable": "La référence indexée de la note est indisponible ; relancer l'analyse.",
+      "note_unreadable": "Une note candidate est illisible ; l'examiner manuellement.",
+      "index_stale": "L'index est périmé ; relancer l'analyse avant de proposer.",
+      "content_redacted": "Un contenu sensible a été masqué ; examiner ce candidat manuellement.",
+      "target_heading_unaddressable": "Le titre cible est absent ou ambigu pour patch_note_section ; modifier manuellement.",
+      "indexed_heading_mismatch": "Le titre indexé ne correspond plus à la note."
     },
     "provenance": {
       "contradiction": "CORRECTION",

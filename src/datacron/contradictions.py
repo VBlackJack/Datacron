@@ -638,24 +638,24 @@ async def _resolve_addressability(  # noqa: PLR0911 - guard clauses preserve ref
     if target_indexed is None or source_indexed is None:
         return replace(
             candidate,
-            manual_action="Indexed note authority is unavailable; rerun scan.",
+            manual_action=t("contradiction.manual_action.index_authority_unavailable"),
         )
 
     try:
         target_note = await _cached_note(app, candidate.target.note_rel_path, note_cache)
         source_note = await _cached_note(app, candidate.source.note_rel_path, note_cache)
     except (OSError, ValueError):
-        return replace(candidate, manual_action="A candidate note is unreadable; inspect manually.")
+        return replace(candidate, manual_action=t("contradiction.manual_action.note_unreadable"))
 
     if (
         target_note.content_hash != target_indexed[1]
         or source_note.content_hash != source_indexed[1]
     ):
-        return replace(candidate, manual_action="The index is stale; rerun scan before proposing.")
+        return replace(candidate, manual_action=t("contradiction.manual_action.index_stale"))
     if _contains_redacted_material(app, candidate, target_note, source_note):
         return replace(
             candidate,
-            manual_action="Sensitive content was redacted; review this candidate manually.",
+            manual_action=t("contradiction.manual_action.content_redacted"),
         )
 
     candidate = _guard_cross_project_contradiction(candidate, target_note, source_note)
@@ -664,13 +664,13 @@ async def _resolve_addressability(  # noqa: PLR0911 - guard clauses preserve ref
     if selector is None:
         return replace(
             candidate,
-            manual_action=(
-                "Target heading is missing or ambiguous for patch_note_section; edit manually."
-            ),
+            manual_action=t("contradiction.manual_action.target_heading_unaddressable"),
         )
     heading, level = selector
     if heading != candidate.target.section_title:
-        return replace(candidate, manual_action="Indexed heading no longer matches the note.")
+        return replace(
+            candidate, manual_action=t("contradiction.manual_action.indexed_heading_mismatch")
+        )
     target_lines = split_markdown_lines(target_note.content)
     try:
         content_start, content_end = find_section_span(target_lines, heading, level)
@@ -688,9 +688,7 @@ async def _resolve_addressability(  # noqa: PLR0911 - guard clauses preserve ref
     except ValueError:
         return replace(
             candidate,
-            manual_action=(
-                "Target heading is missing or ambiguous for patch_note_section; edit manually."
-            ),
+            manual_action=t("contradiction.manual_action.target_heading_unaddressable"),
         )
     return replace(
         candidate,
